@@ -11,6 +11,8 @@ git tag v0.2.0
 git push --follow-tags
 ```
 
+Or, without a terminal: GitHub › **Actions › Release › Run workflow**, pick the branch and type `v0.2.0`; the workflow creates the tag itself.
+
 The [release workflow](../.github/workflows/release.yml) then builds the desktop app for macOS (universal `.dmg`), Windows (`-setup.exe`, `.msi`) and Linux (`.AppImage`, `.deb`, `.rpm`), the `astropilot` CLI for four targets, uploads `SHA256SUMS.txt` and publishes the release. Tags with a dash (`v0.3.0-beta.1`) are published as pre-releases.
 
 ### How users hear about it
@@ -39,6 +41,8 @@ git commit -am "v0.2.0"
 git tag v0.2.0
 git push --follow-tags
 ```
+
+O, sin terminal: GitHub › **Actions › Release › Run workflow**, elige la rama y escribe `v0.2.0`; el workflow crea la etiqueta él solo.
 
 El [workflow de publicación](../.github/workflows/release.yml) compila la app para macOS (`.dmg` universal), Windows (`-setup.exe`, `.msi`) y Linux (`.AppImage`, `.deb`, `.rpm`), la CLI `astropilot` para cuatro plataformas, sube `SHA256SUMS.txt` y publica la versión. Las etiquetas con guion (`v0.3.0-beta.1`) se publican como pre-versiones.
 

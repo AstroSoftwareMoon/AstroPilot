@@ -9,7 +9,7 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      tag: { description: "Tag to build, e.g. v0.2.0", required: true }
+      tag: { description: "Version tag to publish, e.g. v0.1.0 (created on the chosen branch if missing)", required: true }
 
 permissions:
   contents: write
@@ -27,7 +27,17 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0, ref: "${{ env.TAG }}" }
+        with: { fetch-depth: 0 }
+      - name: Create the tag when started by hand
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then git checkout -q "$TAG"; else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "AstroPilot $TAG" && git push origin "refs/tags/$TAG"
+          fi
+      - if: github.event_name != 'workflow_dispatch'
+        run: git checkout -q "$TAG"
       - id: v
         name: Check version
         run: |
