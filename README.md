@@ -52,7 +52,7 @@ Every release is on the [Releases page](https://github.com/AstroSoftwareMoon/Ast
 |---|---|---|
 | 🍎 | **macOS** 11+ (Apple Silicon and Intel) | `AstroPilot_x.y.z_universal.dmg` |
 | 🪟 | **Windows** 10/11 | `AstroPilot_x.y.z_x64-setup.exe` or `.msi` |
-| 🐧 | **Linux** x86_64 (X11) | `.AppImage`, `.deb`, `.rpm` |
+| 🐧 | **Linux** x86_64 (X11; Ubuntu 24.04+, Fedora 40+ or similar) | `.AppImage`, `.deb`, `.rpm` |
 | ⌨️ | **CLI only** | `astropilot-cli-x.y.z-<target>.tar.gz` / `.zip` |
 
 Builds may be **unsigned** for now: see [docs/RELEASES.md](docs/RELEASES.md) for how to open and verify them. When a newer version is published, AstroPilot tells you.
@@ -253,7 +253,7 @@ Todas las versiones están en [Releases](https://github.com/AstroSoftwareMoon/As
 |---|---|---|
 | 🍎 | **macOS** 11+ (Apple Silicon e Intel) | `AstroPilot_x.y.z_universal.dmg` |
 | 🪟 | **Windows** 10/11 | `AstroPilot_x.y.z_x64-setup.exe` o `.msi` |
-| 🐧 | **Linux** x86_64 (X11) | `.AppImage`, `.deb`, `.rpm` |
+| 🐧 | **Linux** x86_64 (X11; Ubuntu 24.04+, Fedora 40+ o similar) | `.AppImage`, `.deb`, `.rpm` |
 | ⌨️ | **Solo CLI** | `astropilot-cli-x.y.z-<target>.tar.gz` / `.zip` |
 
 Por ahora los binarios pueden ir **sin firmar**: mira [docs/RELEASES.md](docs/RELEASES.md) para abrirlos y verificarlos. Cuando se publique una versión nueva, AstroPilot te avisará.
