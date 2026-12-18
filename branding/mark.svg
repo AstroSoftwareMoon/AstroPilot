@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 2 60 60">
+  <title>AstroPilot</title>
+  <defs>
+    <mask id="ap-cut">
+      <rect x="0" y="0" width="64" height="64" fill="#fff"/>
+      <circle cx="40" cy="23" r="17.5" fill="#000"/>
+      <rect x="47" y="0" width="20" height="64" fill="#000"/>
+      <path d="M33 21 L33 50 L40.5 43 L46 55 L51 52.6 L45.6 41 L56 41 Z" fill="#000" stroke="#000" stroke-width="7" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <circle cx="29" cy="34" r="25" fill="currentColor" mask="url(#ap-cut)"/>
+  <path d="M33 21 L33 50 L40.5 43 L46 55 L51 52.6 L45.6 41 L56 41 Z" fill="currentColor" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+</svg>

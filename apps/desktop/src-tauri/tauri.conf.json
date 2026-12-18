@@ -1,0 +1,75 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AstroPilot",
+  "mainBinaryName": "astropilot-app",
+  "identifier": "dev.astrosoftware.astropilot",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "AstroPilot",
+        "url": "index.html",
+        "width": 1180,
+        "height": 780,
+        "minWidth": 420,
+        "minHeight": 560,
+        "resizable": true,
+        "center": true,
+        "theme": "Dark"
+      },
+      {
+        "label": "overlay",
+        "title": "AstroPilot overlay",
+        "url": "overlay.html",
+        "width": 800,
+        "height": 600,
+        "x": 0,
+        "y": 0,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "shadow": false,
+        "resizable": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "Talk or type, it clicks. Voice & screen agent made in Rust.",
+    "longDescription": "AstroPilot is an open-source voice and screen agent made in Rust. It sees your screen, understands English and Spanish, and clicks and types for you with any AI model — or none: instant commands run with no model at all. Everything passes a bilingual safety gate; Esc twice stops it.",
+    "copyright": "MIT",
+    "publisher": "AstroSoftwareMoon",
+    "homepage": "https://github.com/AstroSoftwareMoon/AstroPilot",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": { "section": "utils", "depends": ["libxdo3"] },
+      "rpm": { "release": "1" }
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser", "languages": ["English", "Spanish"] },
+      "wix": { "language": ["en-US", "es-ES"] }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

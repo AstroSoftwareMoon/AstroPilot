@@ -1,0 +1,533 @@
+//! AstroPilot desktop: tray app, global shortcut, the companion overlay,
+//! keys in the OS keychain and the "new version available" notice.
+
+mod keys;
+mod state;
+
+use astropilot_core::brain::ConfirmRequest;
+use astropilot_core::config::{self, Config};
+use astropilot_core::instant::{match_instant, InstantContext};
+use astropilot_core::providers::{self, ProviderSpec, VENDORS};
+use astropilot_core::safety::Gate;
+use astropilot_core::update::{self, ReleaseInfo};
+use astropilot_core::{Brain, BrainSettings, Confirmer, Event, Executor, Mode, OutcomeKind, Platform, Screen};
+use astropilot_os::{DemoExecutor, DemoScreen, DesktopExecutor, DesktopScreen, Watchdog, WatchEvent};
+use serde::Serialize;
+use state::{AppState, HistoryItem};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+use tokio_util::sync::CancellationToken;
+
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Confirmations answered in the window (or the overlay pill).
+struct AppConfirmer {
+    app: AppHandle,
+}
+
+#[async_trait::async_trait]
+impl Confirmer for AppConfirmer {
+    async fn confirm(&self, req: ConfirmRequest) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let st = self.app.state::<AppState>();
+        st.confirms.lock().unwrap().insert(req.id, tx);
+        show_main(&self.app);
+        rx.await.unwrap_or(false)
+    }
+}
+
+#[derive(Serialize)]
+struct VendorInfo {
+    id: &'static str,
+    label: &'static str,
+    default_model: &'static str,
+    key_env: Option<&'static str>,
+    local: bool,
+    key_saved: bool,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    version: &'static str,
+    platform: &'static str,
+    config: Config,
+    lang: &'static str,
+    vendors: Vec<VendorInfo>,
+    update: Option<ReleaseInfo>,
+    skipped_version: Option<String>,
+    history: Vec<HistoryItem>,
+    routines: Vec<astropilot_core::routines::Routine>,
+    running: bool,
+    onboarded: bool,
+    destination: String,
+    data_dir: String,
+}
+
+#[tauri::command]
+fn get_state(st: State<'_, AppState>) -> Snapshot {
+    let cfg = st.cfg.lock().unwrap().clone();
+    let saved = st.keys.lock().unwrap().keys.keys().cloned().collect::<Vec<_>>();
+    let destination = ProviderSpec::parse(&cfg.provider)
+        .map(|s| {
+            let v = s.vendor();
+            if v.local { "this-computer".to_string() } else { v.label.to_string() }
+        })
+        .unwrap_or_default();
+    let app = st.app_file.lock().unwrap().clone();
+    Snapshot {
+        version: update::CURRENT,
+        platform: Platform::current().name(),
+        lang: cfg.lang().code(),
+        vendors: VENDORS
+            .iter()
+            .map(|v| VendorInfo { id: v.id, label: v.label, default_model: v.default_model, key_env: v.key_env, local: v.local, key_saved: saved.iter().any(|s| s == v.id) })
+            .collect(),
+        update: st.update.lock().unwrap().clone(),
+        skipped_version: app.skipped_version.clone(),
+        history: st.history.lock().unwrap().clone(),
+        routines: st.routines.lock().unwrap().routines.clone(),
+        running: st.current.lock().unwrap().is_some(),
+        onboarded: app.onboarded,
+        destination,
+        data_dir: config::data_dir().display().to_string(),
+        config: cfg,
+    }
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, st: State<'_, AppState>, config: Config) -> CmdResult<()> {
+    let old_hotkey = st.cfg.lock().unwrap().hotkey.clone();
+    ProviderSpec::parse(&config.provider).map_err(err)?;
+    config.save().map_err(err)?;
+    let new_hotkey = config.hotkey.clone();
+    *st.cfg.lock().unwrap() = config;
+    if new_hotkey != old_hotkey {
+        register_hotkey(&app, &old_hotkey, &new_hotkey).map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn finish_onboarding(st: State<'_, AppState>) -> CmdResult<()> {
+    let mut a = st.app_file.lock().unwrap();
+    a.onboarded = true;
+    a.save().map_err(err)
+}
+
+#[tauri::command]
+fn save_key(st: State<'_, AppState>, vendor: String, key: String) -> CmdResult<()> {
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        return Err("empty key / clave vacía".into());
+    }
+    keys::save(&vendor, &key).map_err(err)?;
+    st.keys.lock().unwrap().keys.insert(vendor, key);
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_key(st: State<'_, AppState>, vendor: String) -> CmdResult<()> {
+    keys::delete(&vendor).map_err(err)?;
+    st.keys.lock().unwrap().keys.remove(&vendor);
+    Ok(())
+}
+
+#[tauri::command]
+fn instant_preview(text: String) -> Option<Vec<String>> {
+    let ctx = InstantContext::new(1280, 800, Platform::current());
+    match_instant(&text, &ctx).map(|m| m.lines)
+}
+
+#[tauri::command]
+fn answer_confirm(st: State<'_, AppState>, id: u64, yes: bool) {
+    if let Some(tx) = st.confirms.lock().unwrap().remove(&id) {
+        let _ = tx.send(yes);
+    }
+}
+
+#[tauri::command]
+fn stop(st: State<'_, AppState>) {
+    if let Some(c) = st.current.lock().unwrap().take() {
+        c.cancel();
+    }
+    for (_, tx) in st.confirms.lock().unwrap().drain() {
+        let _ = tx.send(false);
+    }
+}
+
+#[tauri::command]
+fn save_routine(st: State<'_, AppState>, name: String, triggers: Vec<String>, lines: Vec<String>) -> CmdResult<()> {
+    let mut book = st.routines.lock().unwrap();
+    book.upsert(&name, triggers, &lines).map_err(err)?;
+    book.save().map_err(err)
+}
+
+#[tauri::command]
+fn delete_routine(st: State<'_, AppState>, name: String) -> CmdResult<bool> {
+    let mut book = st.routines.lock().unwrap();
+    let removed = book.remove(&name);
+    book.save().map_err(err)?;
+    Ok(removed)
+}
+
+#[tauri::command]
+fn clear_history(st: State<'_, AppState>) -> CmdResult<()> {
+    st.history.lock().unwrap().clear();
+    state::save_history(&[]).map_err(err)
+}
+
+#[tauri::command]
+fn skip_version(st: State<'_, AppState>, version: String) -> CmdResult<()> {
+    let mut a = st.app_file.lock().unwrap();
+    a.skipped_version = Some(version);
+    a.save().map_err(err)
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle, force: bool) -> CmdResult<Option<ReleaseInfo>> {
+    run_update_check(&app, force).await.map_err(err)
+}
+
+#[tauri::command]
+async fn transcribe(st: State<'_, AppState>, audio_b64: String, mime: String) -> CmdResult<String> {
+    use base64::Engine;
+    let audio = base64::engine::general_purpose::STANDARD.decode(audio_b64).map_err(err)?;
+    let (spec, lang, creds) = {
+        let cfg = st.cfg.lock().unwrap();
+        let creds = st.keys.lock().unwrap().clone();
+        (astropilot_core::stt::SttSpec::parse(&cfg.stt, &creds).map_err(err)?, cfg.stt_language.clone(), creds)
+    };
+    astropilot_core::stt::transcribe(&spec, &creds, audio, &mime, Some(&lang)).await.map_err(err)
+}
+
+#[tauri::command]
+async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
+    let st = app.state::<AppState>();
+    if let Some(c) = st.current.lock().unwrap().take() {
+        c.cancel();
+    }
+    let cfg = st.cfg.lock().unwrap().clone();
+    let creds = st.keys.lock().unwrap().clone();
+    let planner = providers::build_chain(&cfg.provider, &cfg.fallbacks, &creds).map_err(err)?;
+    let mut mode = cfg.mode;
+    if mode == Mode::Drive && !cfg.allow_drive {
+        return Err("Drive mode is not allowed yet: turn it on in Settings › Safety / El modo Conducir no está permitido: actívalo en Ajustes › Seguridad".into());
+    }
+    let demo = cfg.provider.starts_with("demo");
+    let (screen, exec): (Arc<dyn Screen>, Arc<dyn Executor>) = if demo {
+        let s = Arc::new(Mutex::new(Default::default()));
+        (Arc::new(DemoScreen::new(s.clone())), Arc::new(DemoExecutor { state: s }))
+    } else {
+        let exec: Arc<dyn Executor> = if mode.acts() {
+            if st.watchdog.lock().unwrap().is_none() {
+                return Err("AstroPilot cannot listen for Esc twice on this system, so it will not act. Use Dry-run or Guide. / No se puede escuchar Esc dos veces: usa Simulación o Guía.".into());
+            }
+            st.executor().map_err(err)?
+        } else {
+            Arc::new(DemoExecutor { state: Arc::new(Mutex::new(Default::default())) })
+        };
+        (st.screen.clone(), exec)
+    };
+    if demo && mode == Mode::Background {
+        mode = Mode::Drive; // the simulated desktop has no pointer to restore
+    }
+    let settings = BrainSettings {
+        mode,
+        lang: cfg.lang(),
+        max_steps: cfg.max_steps,
+        max_actions: cfg.max_actions,
+        confirm_timeout: Duration::from_secs(cfg.confirm_timeout_s),
+        app_notes: cfg.app_notes.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect(),
+        instant: cfg.instant_commands,
+        ..Default::default()
+    };
+    let mut brain = Brain::new(planner, screen, exec, Arc::new(AppConfirmer { app: app.clone() }), Gate::new(cfg.gate()), settings);
+    brain.routines = Some(st.routines.clone());
+    if cfg.keep_logs {
+        brain.journal_dir = Some(config::runs_dir());
+    }
+    let cancel = CancellationToken::new();
+    *st.current.lock().unwrap() = Some(cancel.clone());
+    if let Some(w) = &*st.watchdog.lock().unwrap() {
+        w.takeover.store(matches!(mode, Mode::Drive | Mode::DryRun) && !demo, Ordering::Relaxed);
+    }
+    show_overlay(&app);
+
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
+        let app3 = app2.clone();
+        let forward = tauri::async_runtime::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let _ = app3.emit("brain", &ev);
+            }
+        });
+        let started = std::time::Instant::now();
+        let out = brain.run(&text, &tx, cancel).await;
+        drop(tx);
+        let _ = forward.await;
+        let st = app2.state::<AppState>();
+        st.current.lock().unwrap().take();
+        if let Some(w) = &*st.watchdog.lock().unwrap() {
+            w.takeover.store(false, Ordering::Relaxed);
+        }
+        let item = HistoryItem::new(&text, mode, out.kind, &out.summary, out.executed.clone(), started.elapsed().as_millis() as u64);
+        {
+            let mut h = st.history.lock().unwrap();
+            h.insert(0, item);
+            h.truncate(200);
+            let _ = state::save_history(&h);
+        }
+        let _ = app2.emit("history-changed", ());
+        if out.kind != OutcomeKind::Planned || mode != Mode::Guide {
+            tokio::time::sleep(Duration::from_millis(1800)).await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+        }
+        if app2.state::<AppState>().current.lock().unwrap().is_none() {
+            hide_overlay(&app2);
+        }
+    });
+    Ok(())
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn overlay(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("overlay")
+}
+
+fn show_overlay(app: &AppHandle) {
+    if let Some(o) = overlay(app) {
+        if let Ok(Some(m)) = o.primary_monitor() {
+            let sf = m.scale_factor();
+            let size = m.size().to_logical::<f64>(sf);
+            let pos = m.position().to_logical::<f64>(sf);
+            let _ = o.set_position(tauri::LogicalPosition::new(pos.x, pos.y));
+            let _ = o.set_size(tauri::LogicalSize::new(size.width, size.height));
+        }
+        let _ = o.set_ignore_cursor_events(true);
+        let _ = o.show();
+    }
+}
+
+fn hide_overlay(app: &AppHandle) {
+    if let Some(o) = overlay(app) {
+        let _ = o.hide();
+    }
+}
+
+fn register_hotkey(app: &AppHandle, old: &str, new: &str) -> anyhow::Result<()> {
+    let gs = app.global_shortcut();
+    if let Ok(o) = old.parse::<Shortcut>() {
+        let _ = gs.unregister(o);
+    }
+    let s: Shortcut = new.parse().map_err(|e| anyhow::anyhow!("shortcut `{new}`: {e}"))?;
+    gs.register(s).map_err(|e| anyhow::anyhow!("shortcut `{new}`: {e}"))?;
+    Ok(())
+}
+
+/// Ask GitHub, remember the answer, tell the window, the tray and the OS.
+async fn run_update_check(app: &AppHandle, force: bool) -> anyhow::Result<Option<ReleaseInfo>> {
+    let (enabled, pre) = {
+        let st = app.state::<AppState>();
+        let c = st.cfg.lock().unwrap();
+        (c.check_updates, c.include_prereleases)
+    };
+    if !enabled && !force {
+        return Ok(None);
+    }
+    let client = providers::http_client();
+    let found = update::check(&client, update::CURRENT, pre).await?;
+    let st = app.state::<AppState>();
+    *st.update.lock().unwrap() = found.clone();
+    if let Some(r) = &found {
+        let skipped = st.app_file.lock().unwrap().skipped_version.clone();
+        let _ = app.emit("update-available", r);
+        if let Some(item) = st.tray_update_item.lock().unwrap().as_ref() {
+            let _ = item.set_text(format!("⬆ Update to v{} / Actualizar", r.version));
+            let _ = item.set_enabled(true);
+        }
+        let mut notified = st.notified_version.lock().unwrap();
+        if (force || skipped.as_deref() != Some(&r.version)) && notified.as_deref() != Some(&r.version) {
+            *notified = Some(r.version.clone());
+            let es = st.cfg.lock().unwrap().lang() == astropilot_core::Lang::Es;
+            let (title, body) = if es {
+                (format!("AstroPilot {} disponible", r.version), format!("Tienes la {}. Abre AstroPilot para descargar la nueva versión.", update::CURRENT))
+            } else {
+                (format!("AstroPilot {} is available", r.version), format!("You have {}. Open AstroPilot to download the new version.", update::CURRENT))
+            };
+            let _ = app.notification().builder().title(title).body(body).show();
+        }
+    }
+    Ok(found)
+}
+
+fn on_watch(app: &AppHandle, ev: WatchEvent) {
+    let st = app.state::<AppState>();
+    let running = st.current.lock().unwrap().is_some();
+    if !running {
+        return;
+    }
+    if let Some(c) = st.current.lock().unwrap().take() {
+        c.cancel();
+    }
+    for (_, tx) in st.confirms.lock().unwrap().drain() {
+        let _ = tx.send(false);
+    }
+    let _ = app.emit("watchdog", match ev {
+        WatchEvent::Stop => "stop",
+        WatchEvent::TakeOver => "takeover",
+    });
+}
+
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ASTROPILOT_LOG").unwrap_or_else(|_| "warn".into()))
+        .try_init();
+    let cfg = Config::load();
+    let hotkey = cfg.hotkey.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| match event.state() {
+                    ShortcutState::Pressed => {
+                        show_main(app);
+                        let _ = app.emit("ptt", "down");
+                    }
+                    ShortcutState::Released => {
+                        let _ = app.emit("ptt", "up");
+                    }
+                })
+                .build(),
+        )
+        .manage(AppState::new(cfg))
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            // Keys from the OS keychain, plus the environment.
+            {
+                let st = app.state::<AppState>();
+                let mut creds = keys::load_all();
+                creds.base_urls.extend(st.cfg.lock().unwrap().base_urls.clone());
+                *st.keys.lock().unwrap() = creds;
+            }
+            // Esc twice and take-over.
+            {
+                let st = app.state::<AppState>();
+                let h = handle.clone();
+                let wd = Watchdog::start(st.screen_impl.pointer_cell(), st.last_input.clone(), move |ev| on_watch(&h, ev));
+                *st.watchdog.lock().unwrap() = wd;
+            }
+            if let Err(e) = register_hotkey(&handle, "", &hotkey) {
+                tracing::warn!("{e}");
+            }
+
+            // Tray.
+            let open_i = MenuItem::with_id(app, "open", "Open AstroPilot / Abrir", true, None::<&str>)?;
+            let stop_i = MenuItem::with_id(app, "stop", "Stop (Esc Esc) / Parar", true, None::<&str>)?;
+            let upd_i = MenuItem::with_id(app, "update", "Check for updates / Buscar actualizaciones", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit / Salir", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&open_i, &stop_i, &sep, &upd_i, &quit_i])?;
+            *app.state::<AppState>().tray_update_item.lock().unwrap() = Some(upd_i.clone());
+            let mut tray = TrayIconBuilder::with_id("astropilot").tooltip("AstroPilot").menu(&menu).show_menu_on_left_click(false);
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.on_menu_event(|app, ev| match ev.id.as_ref() {
+                "open" => show_main(app),
+                "stop" => stop(app.state::<AppState>()),
+                "update" => {
+                    let st = app.state::<AppState>();
+                    let known = st.update.lock().unwrap().clone();
+                    match known {
+                        Some(r) => {
+                            show_main(app);
+                            let _ = app.emit("update-available", &r);
+                        }
+                        None => {
+                            let a = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let found = run_update_check(&a, true).await;
+                                let _ = a.emit("update-checked", found.ok().flatten().is_some());
+                            });
+                        }
+                    }
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, ev| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                    let app = tray.app_handle();
+                    match app.get_webview_window("main") {
+                        Some(w) if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) => {
+                            let _ = w.hide();
+                        }
+                        _ => show_main(app),
+                    }
+                }
+            })
+            .build(app)?;
+
+            // Update check: shortly after start, then every 6 hours.
+            let h = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                loop {
+                    if let Err(e) = run_update_check(&h, false).await {
+                        tracing::info!("update check: {e}");
+                    }
+                    tokio::time::sleep(update::CHECK_EVERY).await;
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            save_settings,
+            finish_onboarding,
+            save_key,
+            delete_key,
+            instant_preview,
+            answer_confirm,
+            stop,
+            save_routine,
+            delete_routine,
+            clear_history,
+            skip_version,
+            check_update,
+            transcribe,
+            run_task
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running AstroPilot");
+}

@@ -1,0 +1,105 @@
+//! The watchdog: **Esc twice within one second stops everything**, and in
+//! Drive and Dry-run modes, moving the mouse or typing yourself takes over.
+//! It polls the keyboard and pointer on its own thread (device_query), and
+//! ignores the input AstroPilot itself posts.
+
+use crate::input::now_ms;
+use crate::screen::pack;
+use device_query::{DeviceQuery, DeviceState, Keycode};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEvent {
+    /// Esc was pressed twice within a second.
+    Stop,
+    /// The user moved the mouse or typed while AstroPilot was acting.
+    TakeOver,
+}
+
+pub const DOUBLE_ESC: Duration = Duration::from_millis(1000);
+/// Pointer movement (points) that counts as the user taking over.
+pub const TAKEOVER_PX: i32 = 24;
+/// Our own input is ignored for this long after we post it.
+pub const OWN_INPUT_GRACE_MS: u64 = 350;
+
+pub struct Watchdog {
+    /// Report take-overs (Drive and Dry-run while a task runs).
+    pub takeover: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+}
+
+impl Watchdog {
+    /// Start watching. `on_event` runs on the watchdog thread. Returns `None`
+    /// when the keyboard cannot be read (for example no X display).
+    pub fn start(
+        pointer: Arc<AtomicI64>,
+        last_own_input: Arc<AtomicU64>,
+        on_event: impl Fn(WatchEvent) + Send + 'static,
+    ) -> Option<Self> {
+        let takeover = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicBool::new(true));
+        let (t, r) = (takeover.clone(), running.clone());
+        let (ok_tx, ok_rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("astropilot-watchdog".into())
+            .spawn(move || {
+                let Some(dev) = DeviceState::checked_new() else {
+                    let _ = ok_tx.send(false);
+                    return;
+                };
+                let _ = ok_tx.send(true);
+                let mut last_esc: Option<Instant> = None;
+                let mut esc_down = false;
+                let mut keys_before: Vec<Keycode> = Vec::new();
+                let mut last_pos: Option<(i32, i32)> = None;
+                while r.load(Ordering::Relaxed) {
+                    let keys = dev.get_keys();
+                    let mouse = dev.get_mouse();
+                    let (x, y) = mouse.coords;
+                    pointer.store(pack(x, y), Ordering::Relaxed);
+                    let own = now_ms().saturating_sub(last_own_input.load(Ordering::Relaxed)) < OWN_INPUT_GRACE_MS;
+
+                    let esc = keys.contains(&Keycode::Escape);
+                    if esc && !esc_down {
+                        let now = Instant::now();
+                        if last_esc.map(|t| now.duration_since(t) <= DOUBLE_ESC).unwrap_or(false) {
+                            on_event(WatchEvent::Stop);
+                            last_esc = None;
+                        } else {
+                            last_esc = Some(now);
+                        }
+                    }
+                    esc_down = esc;
+
+                    if t.load(Ordering::Relaxed) && !own {
+                        let moved = last_pos.map(|(lx, ly)| (lx - x).abs() + (ly - y).abs() > TAKEOVER_PX).unwrap_or(false);
+                        let typed = keys.iter().any(|k| !keys_before.contains(k) && *k != Keycode::Escape);
+                        let clicked = mouse.button_pressed.iter().skip(1).any(|b| *b);
+                        if moved || typed || clicked {
+                            t.store(false, Ordering::Relaxed);
+                            on_event(WatchEvent::TakeOver);
+                        }
+                    }
+                    if !own {
+                        last_pos = Some((x, y));
+                    }
+                    keys_before = keys;
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            })
+            .ok()?;
+        if ok_rx.recv_timeout(Duration::from_secs(3)).unwrap_or(false) {
+            Some(Self { takeover, running })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+}

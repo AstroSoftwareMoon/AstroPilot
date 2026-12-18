@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/astropilot-core", "crates/astropilot-os", "crates/astropilot-cli", "apps/desktop/src-tauri"]
+default-members = ["crates/astropilot-core", "crates/astropilot-os", "crates/astropilot-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+authors = ["AstroSoftwareMoon"]
+repository = "https://github.com/AstroSoftwareMoon/AstroPilot"
+homepage = "https://github.com/AstroSoftwareMoon/AstroPilot"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

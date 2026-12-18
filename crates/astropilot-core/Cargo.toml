@@ -1,0 +1,32 @@
+[package]
+name = "astropilot-core"
+description = "AstroPilot brain: command grammar, instant commands, safety gate, model providers and the agent loop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+base64 = "0.23.1"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde", "std"] }
+directories = "6.0.0"
+futures = "0.3.34"
+image = { version = "0.25.6", default-features = false, features = ["png", "jpeg"] }
+regex = "1.13.2"
+reqwest = { version = "0.13.3", default-features = false, features = ["rustls", "json", "stream", "multipart"] }
+semver = "1.0.28"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.53.4", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio-util = "0.7.19"
+toml = "1.0.7"
+tracing = "0.1.45"
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+tokio = { version = "1.53.4", features = ["rt-multi-thread", "macros", "time"] }
