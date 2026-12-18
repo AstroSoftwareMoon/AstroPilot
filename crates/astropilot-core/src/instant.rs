@@ -63,8 +63,24 @@ impl InstantContext {
 }
 
 const BROWSERS: &[&str] = &[
-    "safari", "chrome", "chromium", "firefox", "edge", "msedge", "brave", "arc", "opera", "vivaldi",
-    "orion", "zen", "librewolf", "waterfox", "floorp", "tor browser", "duckduckgo", "epiphany",
+    "safari",
+    "chrome",
+    "chromium",
+    "firefox",
+    "edge",
+    "msedge",
+    "brave",
+    "arc",
+    "opera",
+    "vivaldi",
+    "orion",
+    "zen",
+    "librewolf",
+    "waterfox",
+    "floorp",
+    "tor browser",
+    "duckduckgo",
+    "epiphany",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,10 +116,12 @@ fn is_mark(c: char) -> bool {
 
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 static POLITE_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:please|por favor|hey astropilot|oye astropilot|astropilot|pilot|can you|could you|would you|puedes|podrias|quiero que)[,\s]+").unwrap()
+    Regex::new(
+        r"^(?:please|por favor|hey astropilot|oye astropilot|astropilot|pilot|can you|could you|would you|puedes|podrias|quiero que)[,\s]+",
+    )
+    .unwrap()
 });
-static POLITE_SUFFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[,\s]+(?:please|por favor|thanks|gracias)$").unwrap());
+static POLITE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[,\s]+(?:please|por favor|thanks|gracias)$").unwrap());
 
 /// Words that make a phrase a task for the model.
 static TASKY: LazyLock<Regex> = LazyLock::new(|| {
@@ -112,18 +130,21 @@ static TASKY: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static ARTICLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(a|an|the|my|some|this|that|un|una|unos|unas|el|la|los|las|mi|mis|algo|este|esta|ese|esa)\b").unwrap()
-});
+static ARTICLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(a|an|the|my|some|this|that|un|una|unos|unas|el|la|los|las|mi|mis|algo|este|esta|ese|esa)\b").unwrap());
 
 static SCROLL_EN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^scroll (up|down)(?: (?:by )?(\d{1,2})(?: (?:times|notches|steps|lines))?| (a (?:little )?bit|a little|a lot|more))?$").unwrap()
+    Regex::new(r"^scroll (up|down)(?: (?:by )?(\d{1,2})(?: (?:times|notches|steps|lines))?| (a (?:little )?bit|a little|a lot|more))?$")
+        .unwrap()
 });
 static SCROLL_ES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:(baja|bajar|sube|subir)|(?:desplazate|desplazar|desplaza|scroll|haz scroll|ve) (?:hacia )?(abajo|arriba))(?: (\d{1,2})(?: veces)?| (un poco|un poquito|mucho|mas))?$").unwrap()
 });
 static PAGE_EN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:page (up|down)|(?:scroll|go|move) (up|down) (?:by )?(?:(half) (?:a )?|(a|one|two|three|\d) (?:full )?)(?:page|screen)s?)$").unwrap()
+    Regex::new(
+        r"^(?:page (up|down)|(?:scroll|go|move) (up|down) (?:by )?(?:(half) (?:a )?|(a|one|two|three|\d) (?:full )?)(?:page|screen)s?)$",
+    )
+    .unwrap()
 });
 static PAGE_ES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:pagina (abajo|arriba)|(?:baja|sube|bajar|subir) (?:(media) pagina|(una|dos|tres|\d) paginas?))$").unwrap()
@@ -132,30 +153,84 @@ static TAB: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:(?:go|switch) to )?(?:the )?(next|previous|prev) tab$|^(?:ve a |cambia a )?(?:la )?(siguiente|proxima) pestana$|^(?:ve a |cambia a )?(?:la )?pestana (anterior|siguiente)$").unwrap()
 });
 static ZOOM: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:zoom (in|out)|(acerca|amplia|aumenta|agranda)(?: el zoom)?|(aleja|reduce|disminuye|achica)(?: el zoom)?|haz zoom)$").unwrap()
+    Regex::new(r"^(?:zoom (in|out)|(acerca|amplia|aumenta|agranda)(?: el zoom)?|(aleja|reduce|disminuye|achica)(?: el zoom)?|haz zoom)$")
+        .unwrap()
 });
 static CLICK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:(double|right)[\s-]?click(?: (?:here|there|it|that))?|click(?: (?:here|there|it|that))?|(?:haz )?(doble )?clic(?:k)?(?: (derecho))?(?: aqui| ahi)?|pulsa aqui|clica(?: aqui)?)$").unwrap()
 });
-static PRESS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:press|hit|pulsa|presiona|aprieta|teclea la tecla) (.+)$").unwrap());
+static PRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:press|hit|pulsa|presiona|aprieta|teclea la tecla) (.+)$").unwrap());
 static TYPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:type|write|escribe|teclea) (.+)$").unwrap());
 static OPEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:open|launch|start|abre|abrir|lanza|inicia|ejecuta) (?:the |el |la )?(.+)$").unwrap());
-static AGAIN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:(again|once more|otra vez|de nuevo|repite|mas)|(a (?:little|bit) more|un poco mas))$").unwrap()
-});
+static AGAIN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:(again|once more|otra vez|de nuevo|repite|mas)|(a (?:little|bit) more|un poco mas))$").unwrap());
 static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w .'&+~/:@?=%#-]+$").unwrap());
 
 /// Shortcut phrases → (kind, chord template, browser only).
 fn shortcut(s: &str) -> Option<(&'static str, &'static str, bool)> {
     let table: &[(&str, &str, bool, &[&str])] = &[
-        ("find", "primary+f", true, &["find", "find on this page", "find on page", "search this page", "buscar en la pagina", "buscar en esta pagina", "abre la barra de busqueda", "busca en la pagina"]),
-        ("back", "back", true, &["back", "go back", "atras", "ir atras", "vuelve atras", "volver", "volver atras", "regresar", "pagina anterior"]),
+        (
+            "find",
+            "primary+f",
+            true,
+            &[
+                "find",
+                "find on this page",
+                "find on page",
+                "search this page",
+                "buscar en la pagina",
+                "buscar en esta pagina",
+                "abre la barra de busqueda",
+                "busca en la pagina",
+            ],
+        ),
+        (
+            "back",
+            "back",
+            true,
+            &["back", "go back", "atras", "ir atras", "vuelve atras", "volver", "volver atras", "regresar", "pagina anterior"],
+        ),
         ("forward", "forward", true, &["go forward", "adelante", "ir adelante", "avanzar", "pagina siguiente"]),
-        ("reload", "primary+r", true, &["reload", "refresh", "reload the page", "refresh the page", "reload this page", "refresh this page", "recarga", "recargar", "recarga la pagina", "actualiza la pagina", "actualizar", "refresca"]),
-        ("new_tab", "primary+t", true, &["new tab", "open a new tab", "open new tab", "nueva pestana", "abre una nueva pestana", "abre una pestana nueva", "pestana nueva"]),
-        ("close_tab", "primary+w", true, &["close tab", "close this tab", "close the tab", "cierra la pestana", "cierra esta pestana", "cerrar pestana"]),
+        (
+            "reload",
+            "primary+r",
+            true,
+            &[
+                "reload",
+                "refresh",
+                "reload the page",
+                "refresh the page",
+                "reload this page",
+                "refresh this page",
+                "recarga",
+                "recargar",
+                "recarga la pagina",
+                "actualiza la pagina",
+                "actualizar",
+                "refresca",
+            ],
+        ),
+        (
+            "new_tab",
+            "primary+t",
+            true,
+            &[
+                "new tab",
+                "open a new tab",
+                "open new tab",
+                "nueva pestana",
+                "abre una nueva pestana",
+                "abre una pestana nueva",
+                "pestana nueva",
+            ],
+        ),
+        (
+            "close_tab",
+            "primary+w",
+            true,
+            &["close tab", "close this tab", "close the tab", "cierra la pestana", "cierra esta pestana", "cerrar pestana"],
+        ),
         ("undo", "primary+z", false, &["undo", "undo that", "undo it", "deshacer", "deshaz", "deshaz eso", "deshacer eso"]),
         ("redo", "redo", false, &["redo", "rehacer", "rehaz"]),
         ("copy", "primary+c", false, &["copy", "copy that", "copy it", "copiar", "copia", "copia eso"]),
@@ -164,10 +239,7 @@ fn shortcut(s: &str) -> Option<(&'static str, &'static str, bool)> {
         ("select_all", "primary+a", false, &["select all", "select everything", "seleccionar todo", "selecciona todo"]),
         ("save", "primary+s", false, &["save", "save it", "save this", "guardar", "guarda", "guardalo", "guarda esto"]),
     ];
-    table
-        .iter()
-        .find(|(_, _, _, phrases)| phrases.contains(&s))
-        .map(|(k, c, b, _)| (*k, *c, *b))
+    table.iter().find(|(_, _, _, phrases)| phrases.contains(&s)).map(|(k, c, b, _)| (*k, *c, *b))
 }
 
 fn word_num(w: &str) -> Option<i32> {
@@ -190,11 +262,7 @@ pub fn match_instant(text: &str, ctx: &InstantContext) -> Option<InstantMatch> {
     }
     let (px, py) = ctx.at();
     let page = ((ctx.frame_h as f64) * PAGE_FRACTION).round() as i32;
-    let scroll = |dy: i32, kind: &'static str| InstantMatch {
-        lines: vec![format!("scroll {px} {py} 0 {dy}")],
-        kind,
-        scroll_dy: Some(dy),
-    };
+    let scroll = |dy: i32, kind: &'static str| InstantMatch { lines: vec![format!("scroll {px} {py} 0 {dy}")], kind, scroll_dy: Some(dy) };
 
     // Scrolling, English.
     if let Some(c) = SCROLL_EN.captures(&s) {
@@ -234,21 +302,13 @@ pub fn match_instant(text: &str, ctx: &InstantContext) -> Option<InstantMatch> {
     // Pages.
     if let Some(c) = PAGE_EN.captures(&s) {
         let dir = c.get(1).or(c.get(2)).map(|m| m.as_str()).unwrap_or("down");
-        let pages = if c.get(3).is_some() {
-            0.5
-        } else {
-            c.get(4).and_then(|m| word_num(m.as_str())).unwrap_or(1).clamp(1, 10) as f64
-        };
+        let pages = if c.get(3).is_some() { 0.5 } else { c.get(4).and_then(|m| word_num(m.as_str())).unwrap_or(1).clamp(1, 10) as f64 };
         let dy = ((page as f64) * pages).round() as i32 * if dir == "down" { 1 } else { -1 };
         return Some(scroll(dy, "page"));
     }
     if let Some(c) = PAGE_ES.captures(&s) {
         let down = s.contains("abajo") || s.starts_with("baja");
-        let pages = if c.get(2).is_some() {
-            0.5
-        } else {
-            c.get(3).and_then(|m| word_num(m.as_str())).unwrap_or(1).clamp(1, 10) as f64
-        };
+        let pages = if c.get(2).is_some() { 0.5 } else { c.get(3).and_then(|m| word_num(m.as_str())).unwrap_or(1).clamp(1, 10) as f64 };
         let dy = ((page as f64) * pages).round() as i32 * if down { 1 } else { -1 };
         return Some(scroll(dy, "page"));
     }
@@ -335,12 +395,8 @@ pub fn match_instant(text: &str, ctx: &InstantContext) -> Option<InstantMatch> {
             return None;
         }
         let original = strip_verb(raw_trimmed, &["open", "launch", "start", "abre", "abrir", "lanza", "inicia", "ejecuta"])?;
-        let original = original
-            .trim_start_matches("the ")
-            .trim_start_matches("el ")
-            .trim_start_matches("la ")
-            .trim_end_matches(['.', '!'])
-            .trim();
+        let original =
+            original.trim_start_matches("the ").trim_start_matches("el ").trim_start_matches("la ").trim_end_matches(['.', '!']).trim();
         let target = if looks_like_url(original) && !original.contains("://") && !original.starts_with("mailto:") {
             format!("https://{original}")
         } else {

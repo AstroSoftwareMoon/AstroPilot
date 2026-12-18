@@ -97,9 +97,7 @@ impl Executor for DesktopExecutor {
             return Ok(());
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.tx
-            .send(Msg::Run(Box::new((cmd.clone(), frame.clone(), mode, tx))))
-            .map_err(|_| anyhow::anyhow!("input thread stopped"))?;
+        self.tx.send(Msg::Run(Box::new((cmd.clone(), frame.clone(), mode, tx)))).map_err(|_| anyhow::anyhow!("input thread stopped"))?;
         rx.await.map_err(|_| anyhow::anyhow!("input thread stopped"))?
     }
 
@@ -212,7 +210,11 @@ fn run(
             e(enigo.move_mouse(sx, sy, Coordinate::Abs))?;
             let notches = |v: i32| {
                 let n = (v as f64 / 120.0).round() as i32;
-                if n == 0 { v.signum() } else { n.clamp(-60, 60) }
+                if n == 0 {
+                    v.signum()
+                } else {
+                    n.clamp(-60, 60)
+                }
             };
             if *dy != 0 {
                 e(enigo.scroll(notches(*dy), Axis::Vertical))?;
@@ -336,7 +338,14 @@ fn open_app(name: &str, _mode: Mode) -> anyhow::Result<()> {
 fn open_app(name: &str, _mode: Mode) -> anyhow::Result<()> {
     let id = name.to_lowercase().replace(' ', "-");
     // A desktop entry first (gtk-launch firefox), then the binary itself.
-    if std::process::Command::new("gtk-launch").arg(&id).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false) {
+    if std::process::Command::new("gtk-launch")
+        .arg(&id)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
         return Ok(());
     }
     std::process::Command::new(&id)

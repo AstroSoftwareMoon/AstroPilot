@@ -24,7 +24,7 @@ pub mod safety;
 pub mod stt;
 pub mod update;
 
-pub use brain::{Brain, BrainSettings, Confirmer, ConfirmRequest, Event, Executor, Outcome, OutcomeKind, Screen};
+pub use brain::{Brain, BrainSettings, ConfirmRequest, Confirmer, Event, Executor, Outcome, OutcomeKind, Screen};
 pub use frame::Frame;
 pub use grammar::{Command, MouseButton};
 pub use i18n::Lang;

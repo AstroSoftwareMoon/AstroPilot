@@ -59,10 +59,7 @@ impl Planner for Anthropic {
                 Ok(data) => {
                     let v: Value = serde_json::from_str(&data).ok()?;
                     match v.get("type").and_then(Value::as_str) {
-                        Some("content_block_delta") => v
-                            .pointer("/delta/text")
-                            .and_then(Value::as_str)
-                            .map(|t| Ok(t.to_string())),
+                        Some("content_block_delta") => v.pointer("/delta/text").and_then(Value::as_str).map(|t| Ok(t.to_string())),
                         Some("error") => Some(Err(anyhow::anyhow!(
                             "{}",
                             v.pointer("/error/message").and_then(Value::as_str).unwrap_or("Anthropic error")

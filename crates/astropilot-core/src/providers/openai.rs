@@ -59,9 +59,7 @@ impl Planner for OpenAiCompat {
             r = r.bearer_auth(k);
         }
         if self.vendor.id == "openrouter" {
-            r = r
-                .header("HTTP-Referer", "https://github.com/AstroSoftwareMoon/AstroPilot")
-                .header("X-Title", "AstroPilot");
+            r = r.header("HTTP-Referer", "https://github.com/AstroSoftwareMoon/AstroPilot").header("X-Title", "AstroPilot");
         }
         let resp = r.send().await.map_err(|e| anyhow::anyhow!("{} unreachable: {e}", self.vendor.label))?;
         if !resp.status().is_success() {
@@ -76,10 +74,7 @@ impl Planner for OpenAiCompat {
                     if let Some(err) = v.pointer("/error/message").and_then(Value::as_str) {
                         return Some(Err(anyhow::anyhow!("{err}")));
                     }
-                    v.pointer("/choices/0/delta/content")
-                        .and_then(Value::as_str)
-                        .filter(|t| !t.is_empty())
-                        .map(|t| Ok(t.to_string()))
+                    v.pointer("/choices/0/delta/content").and_then(Value::as_str).filter(|t| !t.is_empty()).map(|t| Ok(t.to_string()))
                 }
             }
         });

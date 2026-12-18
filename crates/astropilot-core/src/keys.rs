@@ -15,9 +15,28 @@ pub enum KeyError {
 pub const MODIFIERS: &[&str] = &["cmd", "ctrl", "alt", "shift", "primary"];
 
 const NAMED: &[&str] = &[
-    "enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "home",
-    "end", "pageup", "pagedown", "insert", "capslock", "printscreen", "menu", "volumeup",
-    "volumedown", "mute", "playpause",
+    "enter",
+    "escape",
+    "tab",
+    "space",
+    "backspace",
+    "delete",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "insert",
+    "capslock",
+    "printscreen",
+    "menu",
+    "volumeup",
+    "volumedown",
+    "mute",
+    "playpause",
 ];
 
 /// Normalise one key name: `Command` → `cmd`, `Return` → `enter`, `Esc` → `escape`.

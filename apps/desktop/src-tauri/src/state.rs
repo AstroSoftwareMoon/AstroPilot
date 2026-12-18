@@ -27,15 +27,7 @@ pub struct HistoryItem {
 
 impl HistoryItem {
     pub fn new(text: &str, mode: Mode, outcome: OutcomeKind, summary: &str, lines: Vec<String>, ms: u64) -> Self {
-        Self {
-            at: chrono_now(),
-            text: astropilot_core::redact::redact(text, &[]),
-            mode,
-            outcome,
-            summary: summary.to_string(),
-            lines,
-            ms,
-        }
+        Self { at: chrono_now(), text: astropilot_core::redact::redact(text, &[]), mode, outcome, summary: summary.to_string(), lines, ms }
     }
 }
 

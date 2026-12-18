@@ -125,14 +125,7 @@ impl Command {
 
     /// Only draws on the overlay: allowed in Guide mode.
     pub fn is_ink(&self) -> bool {
-        matches!(
-            self,
-            Command::Point { .. }
-                | Command::Circle { .. }
-                | Command::Arrow { .. }
-                | Command::Highlight { .. }
-                | Command::Clear
-        )
+        matches!(self, Command::Point { .. } | Command::Circle { .. } | Command::Arrow { .. } | Command::Highlight { .. } | Command::Clear)
     }
 
     /// The screen point the command aims at, in screenshot pixels.
@@ -162,11 +155,7 @@ impl Command {
         match self {
             Command::Move { x, y } => format!("move {x} {y}"),
             Command::Click { x, y, button, count, label } => {
-                let mut s = if *count == 2 && *button == MouseButton::Left {
-                    format!("double {x} {y}")
-                } else {
-                    format!("click {x} {y}")
-                };
+                let mut s = if *count == 2 && *button == MouseButton::Left { format!("double {x} {y}") } else { format!("click {x} {y}") };
                 if let Some(l) = label {
                     s.push(' ');
                     s.push_str(&quote(l));
@@ -255,11 +244,7 @@ pub enum ParseError {
 
 /// Double-quoted, with the escapes the tokenizer reads back.
 pub fn quote(text: &str) -> String {
-    let s = text
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\t', "\\t");
+    let s = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t");
     format!("\"{s}\"")
 }
 
@@ -382,8 +367,26 @@ fn opt_label(toks: &[Tok]) -> Option<String> {
 }
 
 const VERBS: &[&str] = &[
-    "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "open",
-    "confirm", "say", "done", "note", "point", "circle", "arrow", "highlight", "clear",
+    "move",
+    "click",
+    "double",
+    "drag",
+    "scroll",
+    "type",
+    "press",
+    "hold",
+    "release",
+    "wait",
+    "open",
+    "confirm",
+    "say",
+    "done",
+    "note",
+    "point",
+    "circle",
+    "arrow",
+    "highlight",
+    "clear",
 ];
 
 fn alias(v: &str) -> &str {
@@ -610,10 +613,7 @@ mod tests {
     #[test]
     fn basic_verbs() {
         assert_eq!(p("move 10 20"), Command::Move { x: 10, y: 20 });
-        assert_eq!(
-            p("click 5 6"),
-            Command::Click { x: 5, y: 6, button: MouseButton::Left, count: 1, label: None }
-        );
+        assert_eq!(p("click 5 6"), Command::Click { x: 5, y: 6, button: MouseButton::Left, count: 1, label: None });
         assert_eq!(
             p("click 5 6 \"Send\" right x2"),
             Command::Click { x: 5, y: 6, button: MouseButton::Right, count: 2, label: Some("Send".into()) }

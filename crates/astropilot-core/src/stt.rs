@@ -40,7 +40,9 @@ impl SttSpec {
 pub async fn transcribe(spec: &SttSpec, creds: &Credentials, audio: Vec<u8>, mime: &str, language: Option<&str>) -> anyhow::Result<String> {
     if spec.is_local() {
         // Voice stays here: only a loopback address is accepted.
-        let host_ok = spec.base_url.starts_with("http://127.0.0.1") || spec.base_url.starts_with("http://[::1]") || spec.base_url.starts_with("http://localhost");
+        let host_ok = spec.base_url.starts_with("http://127.0.0.1")
+            || spec.base_url.starts_with("http://[::1]")
+            || spec.base_url.starts_with("http://localhost");
         anyhow::ensure!(host_ok, "local speech-to-text must be on 127.0.0.1 / el reconocimiento local debe estar en 127.0.0.1");
     }
     let ext = match mime {

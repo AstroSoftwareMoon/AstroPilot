@@ -30,10 +30,7 @@ pub const MAX_ROUTINE_LINES: usize = 100;
 
 impl RoutineBook {
     pub fn load(path: &Path) -> Self {
-        let mut book: RoutineBook = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let mut book: RoutineBook = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         book.path = Some(path.to_path_buf());
         book
     }
@@ -56,7 +53,9 @@ impl RoutineBook {
         let mut kept = Vec::new();
         for l in lines {
             match parse_line(l) {
-                Ok(Some(c)) if c.is_mutating() || matches!(c, crate::grammar::Command::Wait { .. } | crate::grammar::Command::Move { .. }) => {
+                Ok(Some(c))
+                    if c.is_mutating() || matches!(c, crate::grammar::Command::Wait { .. } | crate::grammar::Command::Move { .. }) =>
+                {
                     kept.push(c.to_line())
                 }
                 Ok(_) => {}
@@ -97,9 +96,7 @@ impl RoutineBook {
             .find_map(|pre| p.strip_prefix(pre))
             .map(str::to_string)
             .unwrap_or(p);
-        self.routines
-            .iter()
-            .find(|r| normalize(&r.name) == p || r.triggers.iter().any(|t| normalize(t) == p))
+        self.routines.iter().find(|r| normalize(&r.name) == p || r.triggers.iter().any(|t| normalize(t) == p))
     }
 }
 

@@ -51,17 +51,24 @@ pub struct GateConfig {
 
 impl Default for GateConfig {
     fn default() -> Self {
-        Self {
-            confirmations: true,
-            protected_apps: DEFAULT_PROTECTED.iter().map(|s| s.to_string()).collect(),
-            allowed_apps: Vec::new(),
-        }
+        Self { confirmations: true, protected_apps: DEFAULT_PROTECTED.iter().map(|s| s.to_string()).collect(), allowed_apps: Vec::new() }
     }
 }
 
 pub const DEFAULT_PROTECTED: &[&str] = &[
-    "1password", "bitwarden", "keepass", "lastpass", "dashlane", "keychain access", "acceso a llaveros",
-    "proton pass", "enpass", "nordpass", "seahorse", "credential manager", "administrador de credenciales",
+    "1password",
+    "bitwarden",
+    "keepass",
+    "lastpass",
+    "dashlane",
+    "keychain access",
+    "acceso a llaveros",
+    "proton pass",
+    "enpass",
+    "nordpass",
+    "seahorse",
+    "credential manager",
+    "administrador de credenciales",
 ];
 
 /// What the gate knows about the moment.
@@ -117,9 +124,28 @@ static BACKS_OUT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static TERMINALS: &[&str] = &[
-    "terminal", "iterm", "warp", "ghostty", "alacritty", "kitty", "wezterm", "konsole", "xterm", "tilix",
-    "powershell", "pwsh", "cmd.exe", "command prompt", "simbolo del sistema", "windowsterminal",
-    "windows terminal", "hyper", "tabby", "foot", "terminator", "rio",
+    "terminal",
+    "iterm",
+    "warp",
+    "ghostty",
+    "alacritty",
+    "kitty",
+    "wezterm",
+    "konsole",
+    "xterm",
+    "tilix",
+    "powershell",
+    "pwsh",
+    "cmd.exe",
+    "command prompt",
+    "simbolo del sistema",
+    "windowsterminal",
+    "windows terminal",
+    "hyper",
+    "tabby",
+    "foot",
+    "terminator",
+    "rio",
 ];
 
 static HARD_DENY: LazyLock<Regex> = LazyLock::new(|| {
@@ -279,7 +305,23 @@ impl Gate {
         }
         if let Command::Open { target } = cmd {
             let t = target.to_lowercase();
-            const RUNNABLE: &[&str] = &[".exe", ".msi", ".bat", ".cmd", ".ps1", ".sh", ".command", ".pkg", ".dmg", ".deb", ".rpm", ".appimage", ".scr", ".vbs", ".jar"];
+            const RUNNABLE: &[&str] = &[
+                ".exe",
+                ".msi",
+                ".bat",
+                ".cmd",
+                ".ps1",
+                ".sh",
+                ".command",
+                ".pkg",
+                ".dmg",
+                ".deb",
+                ".rpm",
+                ".appimage",
+                ".scr",
+                ".vbs",
+                ".jar",
+            ];
             if !t.starts_with("http") && RUNNABLE.iter().any(|e| t.ends_with(e)) {
                 return Verdict::Confirm("runs a program or installer / ejecuta un programa o instalador".into());
             }

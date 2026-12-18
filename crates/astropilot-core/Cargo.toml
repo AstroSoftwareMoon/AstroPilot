@@ -29,4 +29,5 @@ tracing = "0.1.45"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
+futures = "0.3.34"
 tokio = { version = "1.53.4", features = ["rt-multi-thread", "macros", "time"] }

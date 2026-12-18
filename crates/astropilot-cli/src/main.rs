@@ -12,7 +12,7 @@ use astropilot_core::providers::{self, Credentials, ProviderSpec, VENDORS};
 use astropilot_core::routines::RoutineBook;
 use astropilot_core::safety::Gate;
 use astropilot_core::{journal, update, Brain, BrainSettings, Confirmer, Lang, Mode, Platform};
-use astropilot_os::{DemoExecutor, DemoScreen, DesktopExecutor, DesktopScreen, Watchdog, WatchEvent};
+use astropilot_os::{DemoExecutor, DemoScreen, DesktopExecutor, DesktopScreen, WatchEvent, Watchdog};
 use clap::{Parser, Subcommand};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -112,7 +112,9 @@ enum RoutineCmd {
         #[arg(long = "trigger")]
         triggers: Vec<String>,
     },
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
 }
 
 /// Answers confirmations on the terminal. No answer before the timeout means no.
@@ -124,15 +126,7 @@ struct TerminalConfirmer {
 impl Confirmer for TerminalConfirmer {
     async fn confirm(&self, req: astropilot_core::ConfirmRequest) -> bool {
         let l = self.lang;
-        eprintln!(
-            "\n{} {}\n  {} {}\n  {} [y/N] ({}s) ",
-            ui::amber("?"),
-            ui::bold(&req.line),
-            l.t("why:", "motivo:"),
-            req.reason,
-            l.t("Allow it?", "¿Lo permites?"),
-            req.timeout_s
-        );
+        eprintln!("  {} [y/N] ({}s) ", l.t("Allow it?", "¿Lo permites?"), req.timeout_s);
         let answer = tokio::task::spawn_blocking(|| {
             let mut s = String::new();
             std::io::stdin().read_line(&mut s).ok();
@@ -160,7 +154,7 @@ async fn main() {
     let code = match real_main(cli, cfg, lang).await {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{} {e:#}", ui::red(lang.t("error:", "error:")));
+            eprintln!("{} {}", ui::red(lang.t("error:", "error:")), ui::loc(&format!("{e:#}"), lang));
             1
         }
     };
@@ -180,11 +174,17 @@ async fn real_main(cli: Cli, cfg: Config, lang: Lang) -> anyhow::Result<i32> {
                 task = astropilot_core::stt::transcribe(&spec, &creds, audio, mime, Some(&cfg.stt_language)).await?;
                 eprintln!("{} {task}", ui::dim(lang.t("heard:", "entendido:")));
             }
-            anyhow::ensure!(!task.trim().is_empty(), "{}", lang.t("say what to do: astropilot run \"scroll down\"", "di qué hacer: astropilot run \"baja\""));
+            anyhow::ensure!(
+                !task.trim().is_empty(),
+                "{}",
+                lang.t("say what to do: astropilot run \"scroll down\"", "di qué hacer: astropilot run \"baja\"")
+            );
             let mode = if live { Mode::Drive } else { mode.unwrap_or(Mode::DryRun) };
             let provider = provider.unwrap_or_else(|| cfg.provider.clone());
             let fallbacks = if fallbacks.is_empty() { cfg.fallbacks.clone() } else { fallbacks };
-            let code = run_task(&cfg, lang, &task, &provider, &fallbacks, mode, fake, yes, max_steps, display.unwrap_or(cfg.display), &creds).await?;
+            let code =
+                run_task(&cfg, lang, &task, &provider, &fallbacks, mode, fake, yes, max_steps, display.unwrap_or(cfg.display), &creds)
+                    .await?;
             notice::maybe_print(&cfg, lang).await;
             Ok(code)
         }
@@ -219,13 +219,22 @@ async fn real_main(cli: Cli, cfg: Config, lang: Lang) -> anyhow::Result<i32> {
                             println!("  {l}");
                         }
                     }
-                    None => println!("{}", lang.t("not an instant command: this goes to the model", "no es un comando instantáneo: va al modelo")),
+                    None => println!(
+                        "{}",
+                        lang.t("not an instant command: this goes to the model", "no es un comando instantáneo: va al modelo")
+                    ),
                 }
             }
             Ok(0)
         }
         Cmd::Models => {
-            println!("{:<20} {:<28} {:<26} {}", "provider", lang.t("default model", "modelo por defecto"), lang.t("key", "clave"), lang.t("where", "dónde"));
+            println!(
+                "{:<20} {:<28} {:<26} {}",
+                "provider",
+                lang.t("default model", "modelo por defecto"),
+                lang.t("key", "clave"),
+                lang.t("where", "dónde")
+            );
             for v in VENDORS {
                 println!(
                     "{:<20} {:<28} {:<26} {}",
@@ -271,7 +280,13 @@ async fn real_main(cli: Cli, cfg: Config, lang: Lang) -> anyhow::Result<i32> {
             match action.unwrap_or(RoutineCmd::List) {
                 RoutineCmd::List => {
                     if book.routines.is_empty() {
-                        println!("{}", lang.t("No routines yet. Save one from the app's History, or with `astropilot routines add`.", "Aún no hay rutinas. Guarda una desde el Historial de la app o con `astropilot routines add`."));
+                        println!(
+                            "{}",
+                            lang.t(
+                                "No routines yet. Save one from the app's History, or with `astropilot routines add`.",
+                                "Aún no hay rutinas. Guarda una desde el Historial de la app o con `astropilot routines add`."
+                            )
+                        );
                     }
                     for r in &book.routines {
                         println!("{} {}", ui::bold(&r.name), ui::dim(&r.triggers.join(", ")));
@@ -345,7 +360,13 @@ async fn run_task(
     let confirmer: Arc<dyn Confirmer> = if yes && fake {
         Arc::new(AllowAll)
     } else if yes {
-        eprintln!("{}", ui::amber(lang.t("--yes only works with --fake; confirmations will be asked.", "--yes solo funciona con --fake; se pedirán confirmaciones.")));
+        eprintln!(
+            "{}",
+            ui::amber(lang.t(
+                "--yes only works with --fake; confirmations will be asked.",
+                "--yes solo funciona con --fake; se pedirán confirmaciones."
+            ))
+        );
         Arc::new(TerminalConfirmer { lang })
     } else if atty_stdin() {
         Arc::new(TerminalConfirmer { lang })
@@ -377,10 +398,8 @@ async fn run_task(
                 }
             );
         }
-        if mode.acts() {
-            if mode == Mode::Drive && !cfg.allow_drive && !confirm_start(lang)? {
-                return Ok(1);
-            }
+        if mode == Mode::Drive && !cfg.allow_drive && !confirm_start(lang)? {
+            return Ok(1);
         }
         let screen = DesktopScreen::new(display, cfg.frame_width);
         let exec = DesktopExecutor::new()?;
@@ -459,7 +478,13 @@ async fn doctor(cfg: &Config, lang: Lang, ping: bool) -> anyhow::Result<i32> {
     let mut problems = 0;
     let ok = |s: &str| println!("{} {s}", ui::green("✓"));
     let bad = |s: &str| println!("{} {s}", ui::red("✗"));
-    println!("{} v{} — {} ({})", ui::bold("AstroPilot"), update::CURRENT, lang.t("made in Rust", "hecho en Rust"), Platform::current().name());
+    println!(
+        "{} v{} — {} ({})",
+        ui::bold("AstroPilot"),
+        update::CURRENT,
+        lang.t("made in Rust", "hecho en Rust"),
+        Platform::current().name()
+    );
     println!("{} {}", lang.t("config:", "configuración:"), config::config_path().display());
 
     // Model and key.
@@ -471,22 +496,42 @@ async fn doctor(cfg: &Config, lang: Lang, ping: bool) -> anyhow::Result<i32> {
                 ok(&format!("{} {}", lang.t("model:", "modelo:"), spec.to_string_spec()));
             } else {
                 problems += 1;
-                bad(&format!("{} {} — {} {}", lang.t("model:", "modelo:"), spec.to_string_spec(), lang.t("set", "define"), v.key_env.unwrap_or("its key")));
+                bad(&format!(
+                    "{} {} — {} {}",
+                    lang.t("model:", "modelo:"),
+                    spec.to_string_spec(),
+                    lang.t("set", "define"),
+                    v.key_env.unwrap_or("its key")
+                ));
             }
             if ping {
                 match providers::build(&spec, &creds) {
                     Ok(p) => {
                         let t = std::time::Instant::now();
-                        let req = providers::PlanRequest { system: "Reply with the word ok.".into(), user: "ping".into(), image_b64: None, max_tokens: 16, temperature: 0.0 };
+                        let req = providers::PlanRequest {
+                            system: "Reply with the word ok.".into(),
+                            user: "ping".into(),
+                            image_b64: None,
+                            max_tokens: 16,
+                            temperature: 0.0,
+                        };
                         match p.stream(req).await {
                             Ok(mut s) => {
                                 use futures::StreamExt;
                                 let first = s.next().await;
                                 match first {
-                                    Some(Ok(_)) => ok(&format!("{} {} ms", lang.t("model answers in", "el modelo responde en"), t.elapsed().as_millis())),
+                                    Some(Ok(_)) => ok(&format!(
+                                        "{} {} ms",
+                                        lang.t("model answers in", "el modelo responde en"),
+                                        t.elapsed().as_millis()
+                                    )),
                                     other => {
                                         problems += 1;
-                                        bad(&format!("{} {:?}", lang.t("model gave no text:", "el modelo no devolvió texto:"), other.map(|r| r.err().map(|e| e.to_string()))));
+                                        bad(&format!(
+                                            "{} {:?}",
+                                            lang.t("model gave no text:", "el modelo no devolvió texto:"),
+                                            other.map(|r| r.err().map(|e| e.to_string()))
+                                        ));
                                     }
                                 }
                             }
@@ -509,17 +554,35 @@ async fn doctor(cfg: &Config, lang: Lang, ping: bool) -> anyhow::Result<i32> {
         }
     }
     let keys: Vec<&str> = VENDORS.iter().filter(|v| creds.key(v.id).is_some()).map(|v| v.key_env.unwrap_or(v.id)).collect();
-    println!("  {} {}", lang.t("keys found (names only):", "claves encontradas (solo nombres):"), if keys.is_empty() { "—".to_string() } else { keys.join(", ") });
+    println!(
+        "  {} {}",
+        lang.t("keys found (names only):", "claves encontradas (solo nombres):"),
+        if keys.is_empty() { "—".to_string() } else { keys.join(", ") }
+    );
 
     // Screen.
     match astropilot_os::displays() {
         Ok(d) if !d.is_empty() => {
             for x in &d {
-                ok(&format!("{} {}: {}x{} @{}x{}", lang.t("display", "pantalla"), x.index, x.width, x.height, x.scale, if x.primary { lang.t(" (primary)", " (principal)") } else { "" }));
+                ok(&format!(
+                    "{} {}: {}x{} @{}x{}",
+                    lang.t("display", "pantalla"),
+                    x.index,
+                    x.width,
+                    x.height,
+                    x.scale,
+                    if x.primary { lang.t(" (primary)", " (principal)") } else { "" }
+                ));
             }
             let screen = DesktopScreen::new(cfg.display, cfg.frame_width);
             match astropilot_core::Screen::capture(&screen).await {
-                Ok(f) => ok(&format!("{} {}x{}, {} KB", lang.t("screen capture works:", "la captura funciona:"), f.width, f.height, f.jpeg.len() / 1024)),
+                Ok(f) => ok(&format!(
+                    "{} {}x{}, {} KB",
+                    lang.t("screen capture works:", "la captura funciona:"),
+                    f.width,
+                    f.height,
+                    f.jpeg.len() / 1024
+                )),
                 Err(e) => {
                     problems += 1;
                     bad(&format!("{} {e}", lang.t("screen capture:", "captura de pantalla:")));
@@ -543,10 +606,21 @@ async fn doctor(cfg: &Config, lang: Lang, ping: bool) -> anyhow::Result<i32> {
         ok(lang.t("Esc twice can stop AstroPilot", "Esc dos veces puede detener AstroPilot"));
     } else {
         problems += 1;
-        bad(lang.t("cannot read the keyboard: Esc twice would not work, so acting is disabled", "no se puede leer el teclado: Esc dos veces no funcionaría, así que actuar está desactivado"));
+        bad(lang.t(
+            "cannot read the keyboard: Esc twice would not work, so acting is disabled",
+            "no se puede leer el teclado: Esc dos veces no funcionaría, así que actuar está desactivado",
+        ));
     }
     println!("{} {}", lang.t("mode:", "modo:"), cfg.mode);
-    println!("{} {}", lang.t("confirmations:", "confirmaciones:"), if cfg.confirmations { lang.t("on", "activadas") } else { lang.t("off (quit/close still ask)", "desactivadas (salir/cerrar siguen preguntando)") });
+    println!(
+        "{} {}",
+        lang.t("confirmations:", "confirmaciones:"),
+        if cfg.confirmations {
+            lang.t("on", "activadas")
+        } else {
+            lang.t("off (quit/close still ask)", "desactivadas (salir/cerrar siguen preguntando)")
+        }
+    );
 
     notice::maybe_print(cfg, lang).await;
     if problems == 0 {

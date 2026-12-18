@@ -40,10 +40,6 @@ impl Platform {
 
     /// Replace the `primary` placeholder in a chord with the real modifier.
     pub fn resolve_chord(self, chord: &str) -> String {
-        chord
-            .split('+')
-            .map(|k| if k == "primary" { self.primary() } else { k })
-            .collect::<Vec<_>>()
-            .join("+")
+        chord.split('+').map(|k| if k == "primary" { self.primary() } else { k }).collect::<Vec<_>>().join("+")
     }
 }

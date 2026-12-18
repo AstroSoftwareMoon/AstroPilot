@@ -4,8 +4,7 @@ use astropilot_core::{Event, Lang, OutcomeKind};
 use std::io::IsTerminal;
 use std::sync::LazyLock;
 
-static COLOR: LazyLock<bool> =
-    LazyLock::new(|| std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none());
+static COLOR: LazyLock<bool> = LazyLock::new(|| std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none());
 
 fn paint(code: &str, s: &str) -> String {
     if *COLOR {
@@ -37,24 +36,41 @@ pub fn cyan(s: &str) -> String {
     paint("38;2;0;209;255", s)
 }
 
+/// Core messages come as "English / Español": keep the user's language.
+pub fn loc(s: &str, l: Lang) -> String {
+    match s.split_once(" / ") {
+        Some((en, es)) => match l {
+            Lang::En => en.to_string(),
+            Lang::Es => es.to_string(),
+        },
+        None => s.to_string(),
+    }
+}
+
 pub fn print_event(ev: &Event, l: Lang) {
     match ev {
         Event::Started { text, mode, model, destination, .. } => {
-            eprintln!("{} {}  {}", indigo("◆"), bold(text), dim(&format!("[{mode} · {model} → {destination}]")));
+            eprintln!("{} {}  {}", indigo("◆"), bold(text), dim(&format!("[{mode} · {model} → {}]", loc(destination, l))));
         }
-        Event::Instant { kind } => eprintln!("  {} {}", cyan("⚡"), dim(&format!("{} ({kind})", l.t("instant command, no model", "comando instantáneo, sin modelo")))),
+        Event::Instant { kind } => eprintln!(
+            "  {} {}",
+            cyan("⚡"),
+            dim(&format!("{} ({kind})", l.t("instant command, no model", "comando instantáneo, sin modelo")))
+        ),
         Event::Thinking { step } => eprintln!("  {} {}", dim("…"), dim(&format!("{} {step}", l.t("thinking, step", "pensando, paso")))),
         Event::Line { .. } => {}
         Event::Executed { raw, ms } => eprintln!("  {} {raw} {}", green("✓"), dim(&format!("{ms} ms"))),
         Event::Shown { raw } => eprintln!("  {} {raw} {}", cyan("○"), dim(l.t("(dry-run, not posted)", "(simulación, no se envía)"))),
-        Event::Refused { raw, reason } => eprintln!("  {} {raw} — {reason}", red("✗")),
-        Event::AskConfirm { .. } => {}
-        Event::Confirmed { yes, .. } => eprintln!("  {}", if *yes { green(l.t("allowed", "permitido")) } else { amber(l.t("not allowed", "no permitido")) }),
+        Event::Refused { raw, reason } => eprintln!("  {} {raw} — {}", red("✗"), loc(reason, l)),
+        Event::AskConfirm { request } => eprintln!("  {} {} — {}", amber("?"), bold(&request.line), loc(&request.reason, l)),
+        Event::Confirmed { yes, .. } => {
+            eprintln!("  {}", if *yes { green(l.t("allowed", "permitido")) } else { amber(l.t("not allowed", "no permitido")) })
+        }
         Event::Invalid { raw, error } => eprintln!("  {} {raw} — {error}", amber("?")),
         Event::Say { text } => eprintln!("  {} {text}", indigo("“")),
-        Event::Note { text } => eprintln!("  {} {}", dim("•"), dim(text)),
+        Event::Note { text } => eprintln!("  {} {}", dim("•"), dim(&loc(text, l))),
         Event::Ink { raw, .. } => eprintln!("  {} {raw}", cyan("✎")),
-        Event::Error { message } => eprintln!("  {} {message}", red("!")),
+        Event::Error { message } => eprintln!("  {} {}", red("!"), loc(message, l)),
         Event::Finished { outcome, summary, steps, actions, ms, .. } => {
             let (mark, word) = match outcome {
                 OutcomeKind::Done => (green("●"), l.t("done", "hecho")),
@@ -68,7 +84,12 @@ pub fn print_event(ev: &Event, l: Lang) {
             let extra = if summary.is_empty() { String::new() } else { format!(" — {summary}") };
             eprintln!(
                 "{mark} {word}{extra} {}",
-                dim(&format!("({steps} {}, {actions} {}, {:.1} s)", l.t("steps", "pasos"), l.t("actions", "acciones"), *ms as f64 / 1000.0))
+                dim(&format!(
+                    "({steps} {}, {actions} {}, {:.1} s)",
+                    l.t("steps", "pasos"),
+                    l.t("actions", "acciones"),
+                    *ms as f64 / 1000.0
+                ))
             );
         }
     }

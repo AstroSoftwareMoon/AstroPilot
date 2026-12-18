@@ -33,11 +33,7 @@ pub struct Watchdog {
 impl Watchdog {
     /// Start watching. `on_event` runs on the watchdog thread. Returns `None`
     /// when the keyboard cannot be read (for example no X display).
-    pub fn start(
-        pointer: Arc<AtomicI64>,
-        last_own_input: Arc<AtomicU64>,
-        on_event: impl Fn(WatchEvent) + Send + 'static,
-    ) -> Option<Self> {
+    pub fn start(pointer: Arc<AtomicI64>, last_own_input: Arc<AtomicU64>, on_event: impl Fn(WatchEvent) + Send + 'static) -> Option<Self> {
         let takeover = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(true));
         let (t, r) = (takeover.clone(), running.clone());

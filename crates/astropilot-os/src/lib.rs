@@ -11,4 +11,4 @@ pub mod watch;
 pub use demo::{DemoExecutor, DemoScreen};
 pub use input::DesktopExecutor;
 pub use screen::{displays, DesktopScreen, DisplayInfo};
-pub use watch::{Watchdog, WatchEvent};
+pub use watch::{WatchEvent, Watchdog};

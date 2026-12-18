@@ -25,8 +25,7 @@ static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 });
 
 static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:\d[ -]?){13,19}\b").unwrap());
-static IBAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b").unwrap());
+static IBAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b").unwrap());
 
 fn luhn(digits: &str) -> bool {
     let ds: Vec<u32> = digits.chars().filter_map(|c| c.to_digit(10)).collect();
@@ -37,9 +36,20 @@ fn luhn(digits: &str) -> bool {
         .iter()
         .rev()
         .enumerate()
-        .map(|(i, &d)| if i % 2 == 1 { let x = d * 2; if x > 9 { x - 9 } else { x } } else { d })
+        .map(|(i, &d)| {
+            if i % 2 == 1 {
+                let x = d * 2;
+                if x > 9 {
+                    x - 9
+                } else {
+                    x
+                }
+            } else {
+                d
+            }
+        })
         .sum();
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 fn iban_ok(s: &str) -> bool {
@@ -76,16 +86,8 @@ pub fn redact(text: &str, extra: &[&str]) -> String {
     for re in PATTERNS.iter() {
         out = re.replace_all(&out, "[redacted]").into_owned();
     }
-    out = CARD
-        .replace_all(&out, |c: &regex::Captures| {
-            if luhn(&c[0]) { "[card]".to_string() } else { c[0].to_string() }
-        })
-        .into_owned();
-    out = IBAN
-        .replace_all(&out, |c: &regex::Captures| {
-            if iban_ok(&c[0]) { "[iban]".to_string() } else { c[0].to_string() }
-        })
-        .into_owned();
+    out = CARD.replace_all(&out, |c: &regex::Captures| if luhn(&c[0]) { "[card]".to_string() } else { c[0].to_string() }).into_owned();
+    out = IBAN.replace_all(&out, |c: &regex::Captures| if iban_ok(&c[0]) { "[iban]".to_string() } else { c[0].to_string() }).into_owned();
     out
 }
 

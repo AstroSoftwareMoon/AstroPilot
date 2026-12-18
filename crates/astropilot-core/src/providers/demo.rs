@@ -25,11 +25,8 @@ pub fn search_term(task: &str) -> String {
     for p in ["search for ", "look up ", "find ", "busca ", "buscar ", "encuentra "] {
         if let Some(i) = lower.find(p) {
             let rest = &task[i + p.len()..];
-            let end = [" in ", " on ", " en ", " del ", " de la "]
-                .iter()
-                .filter_map(|s| rest.to_lowercase().find(s))
-                .min()
-                .unwrap_or(rest.len());
+            let end =
+                [" in ", " on ", " en ", " del ", " de la "].iter().filter_map(|s| rest.to_lowercase().find(s)).min().unwrap_or(rest.len());
             let t = rest[..end].trim().trim_matches(['"', '\'', '.']);
             if !t.is_empty() {
                 return t.to_string();

@@ -26,7 +26,13 @@ pub fn print_release(r: &ReleaseInfo, l: Lang) {
         ui::dim(&format!("v{}", update::CURRENT)),
         ui::green(&format!("v{}", r.version))
     );
-    let os = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
     if let Some(a) = update::pick_asset(r, os, std::env::consts::ARCH) {
         eprintln!("  {} {}", l.t("download:", "descarga:"), a.url);
     }
@@ -42,7 +48,8 @@ pub async fn maybe_print(cfg: &Config, l: Lang) {
     let mut cache: Cache = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if now().saturating_sub(cache.checked_at) > 24 * 3600 {
         let client = astropilot_core::providers::http_client();
-        if let Ok(Ok(latest)) = tokio::time::timeout(Duration::from_secs(4), update::check(&client, "0.0.0", cfg.include_prereleases)).await {
+        if let Ok(Ok(latest)) = tokio::time::timeout(Duration::from_secs(4), update::check(&client, "0.0.0", cfg.include_prereleases)).await
+        {
             cache = Cache { checked_at: now(), latest };
             if let Some(d) = path.parent() {
                 let _ = std::fs::create_dir_all(d);

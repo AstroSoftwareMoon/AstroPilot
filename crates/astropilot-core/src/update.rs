@@ -104,6 +104,11 @@ pub fn newest(json: &str, include_prereleases: bool) -> anyhow::Result<Option<Re
 
 /// Ask GitHub for the newest release. `Ok(Some)` only when it is newer than `current`.
 pub async fn check(client: &reqwest::Client, current: &str, include_prereleases: bool) -> anyhow::Result<Option<ReleaseInfo>> {
+    // Testing hook: read the release list from a local JSON file instead of GitHub.
+    if let Ok(feed) = std::env::var("ASTROPILOT_UPDATE_FEED") {
+        let text = std::fs::read_to_string(feed)?;
+        return Ok(newest(&text, include_prereleases)?.filter(|r| is_newer(&r.version, current)));
+    }
     let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=15");
     let mut req = client
         .get(url)
@@ -135,7 +140,12 @@ pub fn pick_asset<'a>(release: &'a ReleaseInfo, os: &str, arch: &str) -> Option<
         _ => &[".appimage", ".deb", ".rpm", "linux"],
     };
     let arch_ok = |n: &str| match arch {
-        "aarch64" => n.contains("aarch64") || n.contains("arm64") || n.contains("universal") || !(n.contains("x86_64") || n.contains("x64") || n.contains("amd64")),
+        "aarch64" => {
+            n.contains("aarch64")
+                || n.contains("arm64")
+                || n.contains("universal")
+                || !(n.contains("x86_64") || n.contains("x64") || n.contains("amd64"))
+        }
         _ => !(n.contains("aarch64") || n.contains("arm64")),
     };
     for p in prefs {

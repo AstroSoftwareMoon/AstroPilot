@@ -77,18 +77,12 @@ impl Frame {
 
     /// Screenshot pixel → screen point.
     pub fn to_screen(&self, x: i32, y: i32) -> (i32, i32) {
-        (
-            self.origin_x + (x as f64 * self.scale_x).round() as i32,
-            self.origin_y + (y as f64 * self.scale_y).round() as i32,
-        )
+        (self.origin_x + (x as f64 * self.scale_x).round() as i32, self.origin_y + (y as f64 * self.scale_y).round() as i32)
     }
 
     /// Screen point → screenshot pixel.
     pub fn from_screen(&self, x: i32, y: i32) -> (i32, i32) {
-        (
-            ((x - self.origin_x) as f64 / self.scale_x).round() as i32,
-            ((y - self.origin_y) as f64 / self.scale_y).round() as i32,
-        )
+        (((x - self.origin_x) as f64 / self.scale_x).round() as i32, ((y - self.origin_y) as f64 / self.scale_y).round() as i32)
     }
 
     /// Number of differing bits between two frames' hashes (0 = same picture).

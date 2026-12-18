@@ -85,11 +85,8 @@ impl Server {
         let mut creds = Credentials::from_env();
         creds.base_urls.extend(self.cfg.base_urls.clone());
         let planner = providers::build_chain(provider.unwrap_or(&self.cfg.provider), &self.cfg.fallbacks, &creds)?;
-        let exec: Arc<dyn Executor> = if mode.acts() {
-            self.executor()?
-        } else {
-            Arc::new(DemoExecutor { state: Arc::new(Mutex::new(Default::default())) })
-        };
+        let exec: Arc<dyn Executor> =
+            if mode.acts() { self.executor()? } else { Arc::new(DemoExecutor { state: Arc::new(Mutex::new(Default::default())) }) };
         let settings = BrainSettings {
             mode,
             lang: self.lang,
@@ -129,7 +126,9 @@ impl Server {
                         Event::Executed { raw, .. } => Some(format!("ran: {raw}")),
                         Event::Shown { raw } => Some(format!("dry-run: {raw}")),
                         Event::Refused { raw, reason } => Some(format!("refused: {raw} ({reason})")),
-                        Event::AskConfirm { request } => Some(format!("needs a yes from the user, refused over MCP: {} ({})", request.line, request.reason)),
+                        Event::AskConfirm { request } => {
+                            Some(format!("needs a yes from the user, refused over MCP: {} ({})", request.line, request.reason))
+                        }
                         Event::Say { text } => Some(format!("say: {text}")),
                         Event::Error { message } => Some(format!("error: {message}")),
                         Event::Invalid { raw, error } => Some(format!("invalid: {raw} ({error})")),

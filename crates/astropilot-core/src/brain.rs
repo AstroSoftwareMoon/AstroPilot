@@ -109,7 +109,7 @@ pub enum Event {
     Error { message: String },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OutcomeKind {
     Done,
@@ -210,28 +210,13 @@ impl Brain {
         gate: Gate,
         settings: BrainSettings,
     ) -> Self {
-        Self {
-            planner,
-            screen,
-            executor,
-            confirmer,
-            gate,
-            settings,
-            routines: None,
-            journal_dir: None,
-            last_scroll: Mutex::new(None),
-        }
+        Self { planner, screen, executor, confirmer, gate, settings, routines: None, journal_dir: None, last_scroll: Mutex::new(None) }
     }
 
     fn app_notes(&self, app: Option<&str>) -> Vec<String> {
         let Some(app) = app else { return Vec::new() };
         let a = app.to_lowercase();
-        self.settings
-            .app_notes
-            .iter()
-            .filter(|(k, _)| a.contains(k.as_str()))
-            .flat_map(|(_, v)| v.clone())
-            .collect()
+        self.settings.app_notes.iter().filter(|(k, _)| a.contains(k.as_str())).flat_map(|(_, v)| v.clone()).collect()
     }
 
     /// Run one task to the end.
@@ -334,7 +319,12 @@ impl Brain {
             run.emit(Event::Thinking { step: *steps });
             let app = self.screen.front_app();
             let req = PlanRequest {
-                system: prompt::system_prompt(self.settings.platform, self.settings.mode, self.settings.lang, &self.app_notes(app.as_deref())),
+                system: prompt::system_prompt(
+                    self.settings.platform,
+                    self.settings.mode,
+                    self.settings.lang,
+                    &self.app_notes(app.as_deref()),
+                ),
                 user: prompt::user_message(
                     run.task,
                     *steps,
@@ -533,10 +523,8 @@ impl Brain {
             return Some(OutcomeKind::StepLimit);
         }
         let announced = if cmd.is_mutating() { run.announced.take() } else { None };
-        let verdict = self.gate.assess(
-            &cmd,
-            &GateContext { mode: self.settings.mode, task: run.task, app, announced: announced.as_deref() },
-        );
+        let verdict =
+            self.gate.assess(&cmd, &GateContext { mode: self.settings.mode, task: run.task, app, announced: announced.as_deref() });
         match verdict {
             Verdict::Allow => {}
             Verdict::Deny(reason) => {
@@ -570,7 +558,8 @@ impl Brain {
                         return Some(OutcomeKind::Declined);
                     }
                 } else {
-                    run.emit(Event::Note { text: format!("would ask first / pediría confirmación: {reason}") });
+                    let (en, es) = reason.split_once(" / ").unwrap_or((reason.as_str(), reason.as_str()));
+                    run.emit(Event::Note { text: format!("would ask first: {en} / pediría confirmación: {es}") });
                 }
             }
         }
@@ -633,11 +622,7 @@ impl Brain {
 
     fn instant_context(&self, frame: &Frame) -> InstantContext {
         let mut ctx = InstantContext::new(frame.width as i32, frame.height as i32, self.settings.platform);
-        ctx.pointer = self
-            .screen
-            .pointer()
-            .map(|(x, y)| frame.from_screen(x, y))
-            .filter(|(x, y)| frame.contains(*x, *y));
+        ctx.pointer = self.screen.pointer().map(|(x, y)| frame.from_screen(x, y)).filter(|(x, y)| frame.contains(*x, *y));
         ctx.app = self.screen.front_app().map(|a| a.to_lowercase());
         ctx.last_scroll = *self.last_scroll.lock().unwrap();
         ctx

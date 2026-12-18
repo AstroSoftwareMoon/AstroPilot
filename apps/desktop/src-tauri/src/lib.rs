@@ -11,7 +11,7 @@ use astropilot_core::providers::{self, ProviderSpec, VENDORS};
 use astropilot_core::safety::Gate;
 use astropilot_core::update::{self, ReleaseInfo};
 use astropilot_core::{Brain, BrainSettings, Confirmer, Event, Executor, Mode, OutcomeKind, Platform, Screen};
-use astropilot_os::{DemoExecutor, DemoScreen, DesktopExecutor, DesktopScreen, Watchdog, WatchEvent};
+use astropilot_os::{DemoExecutor, DemoScreen, WatchEvent, Watchdog};
 use serde::Serialize;
 use state::{AppState, HistoryItem};
 use std::sync::atomic::Ordering;
@@ -80,7 +80,11 @@ fn get_state(st: State<'_, AppState>) -> Snapshot {
     let destination = ProviderSpec::parse(&cfg.provider)
         .map(|s| {
             let v = s.vendor();
-            if v.local { "this-computer".to_string() } else { v.label.to_string() }
+            if v.local {
+                "this-computer".to_string()
+            } else {
+                v.label.to_string()
+            }
         })
         .unwrap_or_default();
     let app = st.app_file.lock().unwrap().clone();
@@ -90,7 +94,14 @@ fn get_state(st: State<'_, AppState>) -> Snapshot {
         lang: cfg.lang().code(),
         vendors: VENDORS
             .iter()
-            .map(|v| VendorInfo { id: v.id, label: v.label, default_model: v.default_model, key_env: v.key_env, local: v.local, key_saved: saved.iter().any(|s| s == v.id) })
+            .map(|v| VendorInfo {
+                id: v.id,
+                label: v.label,
+                default_model: v.default_model,
+                key_env: v.key_env,
+                local: v.local,
+                key_saved: saved.iter().any(|s| s == v.id),
+            })
             .collect(),
         update: st.update.lock().unwrap().clone(),
         skipped_version: app.skipped_version.clone(),
@@ -220,10 +231,11 @@ async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
     let creds = st.keys.lock().unwrap().clone();
     let planner = providers::build_chain(&cfg.provider, &cfg.fallbacks, &creds).map_err(err)?;
     let mut mode = cfg.mode;
-    if mode == Mode::Drive && !cfg.allow_drive {
+    let demo = cfg.provider.starts_with("demo");
+    // The demo acts on a simulated desktop, so Drive is harmless there.
+    if mode == Mode::Drive && !cfg.allow_drive && !demo {
         return Err("Drive mode is not allowed yet: turn it on in Settings › Safety / El modo Conducir no está permitido: actívalo en Ajustes › Seguridad".into());
     }
-    let demo = cfg.provider.starts_with("demo");
     let (screen, exec): (Arc<dyn Screen>, Arc<dyn Executor>) = if demo {
         let s = Arc::new(Mutex::new(Default::default()));
         (Arc::new(DemoScreen::new(s.clone())), Arc::new(DemoExecutor { state: s }))
@@ -369,9 +381,15 @@ async fn run_update_check(app: &AppHandle, force: bool) -> anyhow::Result<Option
             *notified = Some(r.version.clone());
             let es = st.cfg.lock().unwrap().lang() == astropilot_core::Lang::Es;
             let (title, body) = if es {
-                (format!("AstroPilot {} disponible", r.version), format!("Tienes la {}. Abre AstroPilot para descargar la nueva versión.", update::CURRENT))
+                (
+                    format!("AstroPilot {} disponible", r.version),
+                    format!("Tienes la {}. Abre AstroPilot para descargar la nueva versión.", update::CURRENT),
+                )
             } else {
-                (format!("AstroPilot {} is available", r.version), format!("You have {}. Open AstroPilot to download the new version.", update::CURRENT))
+                (
+                    format!("AstroPilot {} is available", r.version),
+                    format!("You have {}. Open AstroPilot to download the new version.", update::CURRENT),
+                )
             };
             let _ = app.notification().builder().title(title).body(body).show();
         }
@@ -391,10 +409,13 @@ fn on_watch(app: &AppHandle, ev: WatchEvent) {
     for (_, tx) in st.confirms.lock().unwrap().drain() {
         let _ = tx.send(false);
     }
-    let _ = app.emit("watchdog", match ev {
-        WatchEvent::Stop => "stop",
-        WatchEvent::TakeOver => "takeover",
-    });
+    let _ = app.emit(
+        "watchdog",
+        match ev {
+            WatchEvent::Stop => "stop",
+            WatchEvent::TakeOver => "takeover",
+        },
+    );
 }
 
 pub fn run() {
@@ -451,8 +472,13 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&open_i, &stop_i, &sep, &upd_i, &quit_i])?;
             *app.state::<AppState>().tray_update_item.lock().unwrap() = Some(upd_i.clone());
             let mut tray = TrayIconBuilder::with_id("astropilot").tooltip("AstroPilot").menu(&menu).show_menu_on_left_click(false);
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
+            match tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")) {
+                Ok(img) => tray = tray.icon_templated(img),
+                Err(_) => {
+                    if let Some(icon) = app.default_window_icon() {
+                        tray = tray.icon(icon.clone());
+                    }
+                }
             }
             tray.on_menu_event(|app, ev| match ev.id.as_ref() {
                 "open" => show_main(app),
