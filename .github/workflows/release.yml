@@ -1,0 +1,152 @@
+# Publishes a release when a v* tag is pushed:
+#   scripts/version.sh 0.2.0 && git commit -am "v0.2.0" && git tag v0.2.0 && git push --follow-tags
+# The apps check GitHub releases and tell the user when a newer version exists.
+# Works without secrets (unsigned binaries). Optional secrets for signed macOS builds:
+#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Tag to build, e.g. v0.2.0", required: true }
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Draft release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.rel.outputs.id }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, ref: "${{ env.TAG }}" }
+      - id: v
+        name: Check version
+        run: |
+          V="${TAG#v}"
+          FILE_V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$V" != "$FILE_V" ]; then echo "::error::Tag $V does not match Cargo.toml $FILE_V (use scripts/version.sh)"; exit 1; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - name: Notes
+        run: |
+          PREV=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+          {
+            echo "## AstroPilot $TAG"
+            echo
+            echo "Made in Rust 🦀 · Hecho en Rust"
+            echo
+            echo "### Changes / Cambios"
+            if [ -n "$PREV" ]; then git log --pretty='- %s' "$PREV..$TAG"; else git log --pretty='- %s' "$TAG"; fi
+            echo
+            echo "Unsigned builds: see docs/RELEASES.md to open and verify them. / Binarios sin firmar: ver docs/RELEASES.md."
+          } > notes.md
+      - id: rel
+        name: Create draft
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          PRE=""; case "$TAG" in *-*) PRE="--prerelease";; esac
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft $PRE --title "AstroPilot $TAG" --notes-file notes.md --verify-tag
+          echo "id=$(gh release view "$TAG" --json databaseId -q .databaseId)" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: App (${{ matrix.name }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-22.04, args: "--bundles deb,rpm,appimage", targets: "" }
+          - { name: Windows, os: windows-latest, args: "--bundles msi,nsis", targets: "" }
+          - { name: macOS universal, os: macos-latest, args: "--target universal-apple-darwin", targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.TAG }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.targets }}" }
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev \
+            libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev patchelf rpm
+      - run: npm install
+        working-directory: apps/desktop
+      - name: Optional macOS signing
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for k in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do echo "$k=${!k}" >> "$GITHUB_ENV"; done
+          else
+            echo "::warning::macOS build is not signed: Gatekeeper will ask once (right click → Open)."
+          fi
+      - uses: tauri-apps/tauri-action@v0
+        env: { GITHUB_TOKEN: "${{ github.token }}" }
+        with:
+          projectPath: apps/desktop
+          tauriScript: npx tauri
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          args: ${{ matrix.args }}
+
+  cli:
+    name: CLI (${{ matrix.target }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, archive: tar.gz }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip }
+          - { os: macos-latest, target: aarch64-apple-darwin, archive: tar.gz }
+          - { os: macos-latest, target: x86_64-apple-darwin, archive: tar.gz }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.TAG }}" }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
+      - run: cargo build --release -p astropilot-cli --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          NAME="astropilot-cli-${{ needs.prepare.outputs.version }}-${{ matrix.target }}"
+          mkdir "$NAME"
+          BIN=target/${{ matrix.target }}/release/astropilot; [ -f "$BIN.exe" ] && BIN="$BIN.exe"
+          cp "$BIN" README.md LICENSE "$NAME/"
+          if [ "${{ matrix.archive }}" = zip ]; then 7z a "$NAME.zip" "$NAME" >/dev/null; F="$NAME.zip"; else tar czf "$NAME.tar.gz" "$NAME"; F="$NAME.tar.gz"; fi
+          gh release upload "$TAG" "$F" --clobber
+
+  publish:
+    name: Checksums and publish
+    needs: [prepare, desktop, cli]
+    runs-on: ubuntu-latest
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}", REPO: "${{ github.repository }}" }
+        run: |
+          mkdir dl && cd dl
+          gh release download "$TAG" -R "$REPO"
+          sha256sum * > SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt -R "$REPO" --clobber
+          gh release edit "$TAG" -R "$REPO" --draft=false

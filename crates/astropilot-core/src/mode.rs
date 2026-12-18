@@ -10,8 +10,7 @@ pub enum Mode {
     /// Plans and shows where it would act. Posts nothing.
     #[default]
     DryRun,
-    /// Acts with real input, then puts your pointer back exactly where it was
-    /// and gives focus back to the app you were in.
+    /// Acts with real input, then puts your pointer back exactly where it was.
     Background,
     /// Uses the real mouse and keyboard like a person; you move to take over.
     Drive,

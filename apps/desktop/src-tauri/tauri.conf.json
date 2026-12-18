@@ -61,7 +61,7 @@
       "icons/icon.ico"
     ],
     "linux": {
-      "deb": { "section": "utils", "depends": ["libxdo3"] },
+      "deb": { "section": "utils" },
       "rpm": { "release": "1" }
     },
     "windows": {
