@@ -27,10 +27,13 @@ fn mcp_round_trip() {
     assert_eq!(init["result"]["serverInfo"]["name"], "astropilot");
     let tools = call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
     assert!(tools["result"]["tools"].as_array().unwrap().len() >= 7);
-    let act = call(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"astropilot_act","arguments":{"lines":"scroll 10 10 0 240\npress ctrl+w"}}}"#);
+    let act = call(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"astropilot_act","arguments":{"lines":"scroll 10 10 0 240\npress ctrl+w"}}}"#,
+    );
     let text = act["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("dry-run: scroll 10 10 0 240"), "{text}");
-    let mode = call(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"astropilot_set_mode","arguments":{"mode":"drive"}}}"#);
+    let mode =
+        call(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"astropilot_set_mode","arguments":{"mode":"drive"}}}"#);
     assert_eq!(mode["result"]["isError"], true);
     let obs = call(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"astropilot_observe","arguments":{}}}"#);
     assert_eq!(obs["result"]["content"][0]["type"], "image");

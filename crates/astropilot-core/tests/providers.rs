@@ -19,7 +19,10 @@ async fn serve(status: &'static str, body: String) -> (String, tokio::task::Join
             req.extend_from_slice(&buf[..n]);
             let text = String::from_utf8_lossy(&req).to_string();
             if let Some(i) = text.find("\r\n\r\n") {
-                let len = text.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                let len = text
+                    .lines()
+                    .find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                    .unwrap_or(0);
                 if req.len() >= i + 4 + len {
                     break;
                 }
@@ -28,7 +31,10 @@ async fn serve(status: &'static str, body: String) -> (String, tokio::task::Join
                 break;
             }
         }
-        let resp = format!("HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let resp = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
         s.write_all(resp.as_bytes()).await.unwrap();
         String::from_utf8_lossy(&req).to_string()
     });
