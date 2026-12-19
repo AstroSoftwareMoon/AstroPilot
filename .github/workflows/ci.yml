@@ -35,6 +35,20 @@ jobs:
       - name: Offline demo
         run: cargo run -q -p astropilot-cli -- demo
 
+  cli-minimal:
+    name: Linux · CLI with only its own libraries
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The same list as the release's Linux CLI job: no WebKit here, so a missing library fails this job, not a release.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libx11-dev libxcb1-dev libdrm-dev libgbm-dev libegl-dev libdbus-1-dev libpipewire-0.3-dev
+      - run: cargo build --release -p astropilot-cli
+      - run: ./target/release/astropilot demo
+
   other:
     name: ${{ matrix.os }} · tests
     strategy:
