@@ -8,6 +8,7 @@
 
 pub mod brain;
 pub mod config;
+pub mod elements;
 pub mod frame;
 pub mod grammar;
 pub mod i18n;
@@ -25,6 +26,7 @@ pub mod stt;
 pub mod update;
 
 pub use brain::{Brain, BrainSettings, ConfirmRequest, Confirmer, Event, Executor, Outcome, OutcomeKind, Screen};
+pub use elements::{Element, ElementRef};
 pub use frame::Frame;
 pub use grammar::{Command, MouseButton};
 pub use i18n::Lang;

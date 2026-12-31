@@ -33,6 +33,7 @@ struct Server {
     screen: Arc<dyn Screen>,
     executor: Mutex<Option<Arc<dyn Executor>>>,
     fake: bool,
+    controls: Option<Arc<astropilot_os::Controls>>,
     tasks: Arc<Mutex<BTreeMap<u64, TaskStatus>>>,
     current: Mutex<Option<CancellationToken>>,
     next_id: Mutex<u64>,
@@ -40,14 +41,14 @@ struct Server {
 
 fn tools() -> Value {
     json!([
-        {"name": "astropilot_observe", "description": "Latest screen frame (JPEG) plus the app in front and the mode.",
+        {"name": "astropilot_observe", "description": "Latest screen frame (JPEG), the controls in the window in front, its app and the mode.",
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "astropilot_run_task", "description": "Start a task in plain English or Spanish (\"search for Jev\", \"baja un poco\"). Returns a task id. Runs in the current mode (dry-run by default).",
          "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "provider": {"type": "string", "description": "vendor:model, optional"}}, "required": ["text"]}},
         {"name": "astropilot_task_status", "description": "State and log of one task.",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
         {"name": "astropilot_tasks", "description": "List tasks.", "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "astropilot_act", "description": "Run command lines (click X Y \"label\", type \"text\", press cmd+t, scroll X Y 0 240, open \"Safari\" …) through the safety gate. Coordinates are pixels of the frame from astropilot_observe.",
+        {"name": "astropilot_act", "description": "Run command lines (press [button \"Search\"], type [textfield \"To\"] \"Ana\", click X Y \"label\", type \"text\", press cmd+t, scroll X Y 0 240, open \"Safari\" …) through the safety gate. Coordinates are pixels of the frame from astropilot_observe.",
          "inputSchema": {"type": "object", "properties": {"lines": {"type": "string", "description": "one command per line"}, "intent": {"type": "string", "description": "what these lines are for"}}, "required": ["lines"]}},
         {"name": "astropilot_instant", "description": "How a phrase is understood as an instant command (no model), without running it.",
          "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
@@ -74,7 +75,10 @@ impl Server {
         let e: Arc<dyn Executor> = if self.fake {
             Arc::new(DemoExecutor { state: Arc::new(Mutex::new(Default::default())) })
         } else {
-            Arc::new(DesktopExecutor::new()?)
+            match &self.controls {
+                Some(c) => Arc::new(DesktopExecutor::new()?.with_controls(c.clone())),
+                None => Arc::new(DesktopExecutor::new()?),
+            }
         };
         *g = Some(e.clone());
         Ok(e)
@@ -84,7 +88,16 @@ impl Server {
         let mode = *self.mode.lock().unwrap();
         let mut creds = Credentials::from_env();
         creds.base_urls.extend(self.cfg.base_urls.clone());
-        let planner = providers::build_chain(provider.unwrap_or(&self.cfg.provider), &self.cfg.fallbacks, &creds)?;
+        let provider = provider.unwrap_or(&self.cfg.provider);
+        // Another agent cannot agree for you.
+        let new: Vec<String> =
+            providers::recipients(provider, &self.cfg.fallbacks, &creds).into_iter().filter(|w| !self.cfg.consented.contains(w)).collect();
+        anyhow::ensure!(
+            self.fake || new.is_empty(),
+            "the user has not agreed to send the screen to {}: they can do it once with `astropilot run` or in the app",
+            new.join(", ")
+        );
+        let planner = providers::build_chain(provider, &self.cfg.fallbacks, &creds)?;
         let exec: Arc<dyn Executor> =
             if mode.acts() { self.executor()? } else { Arc::new(DemoExecutor { state: Arc::new(Mutex::new(Default::default())) }) };
         let settings = BrainSettings {
@@ -159,10 +172,16 @@ impl Server {
         let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
         match name {
             "astropilot_observe" => match self.screen.capture().await {
-                Ok(f) => json!({"content": [
-                    {"type": "image", "data": f.base64(), "mimeType": "image/jpeg"},
-                    {"type": "text", "text": format!("frame {}x{} · app: {} · mode: {}", f.width, f.height, self.screen.front_app().unwrap_or_else(|| "?".into()), self.mode.lock().unwrap())}
-                ]}),
+                Ok(f) => {
+                    let list = astropilot_core::elements::listing(&self.screen.elements().await, |x, y| f.from_screen(x, y));
+                    json!({"content": [
+                        {"type": "image", "data": f.base64(), "mimeType": "image/jpeg"},
+                        {"type": "text", "text": format!(
+                            "frame {}x{} · app: {} · mode: {}\ncontrols (act on them with press [role \"name\"] or type [role \"name\"] \"text\"):\n{list}",
+                            f.width, f.height, self.screen.front_app().unwrap_or_else(|| "?".into()), self.mode.lock().unwrap()
+                        )}
+                    ]})
+                }
                 Err(e) => error(e.to_string()),
             },
             "astropilot_run_task" => match s("text") {
@@ -241,10 +260,13 @@ impl Server {
 
 pub async fn serve(cfg: Config, lang: Lang) -> anyhow::Result<()> {
     let fake = std::env::var_os("ASTROPILOT_MCP_FAKE").is_some() || astropilot_os::displays().map(|d| d.is_empty()).unwrap_or(true);
+    let mut controls = None;
     let screen: Arc<dyn Screen> = if fake {
         Arc::new(DemoScreen::new(Arc::new(Mutex::new(Default::default()))))
     } else {
-        Arc::new(DesktopScreen::new(cfg.display, cfg.frame_width))
+        let s = DesktopScreen::new(cfg.display, cfg.frame_width);
+        controls = Some(s.controls());
+        Arc::new(s)
     };
     let mode = if cfg.mode == Mode::Drive && !cfg.allow_drive { Mode::DryRun } else { cfg.mode };
     let server = Arc::new(Server {
@@ -254,6 +276,7 @@ pub async fn serve(cfg: Config, lang: Lang) -> anyhow::Result<()> {
         screen,
         executor: Mutex::new(None),
         fake,
+        controls,
         tasks: Default::default(),
         current: Mutex::new(None),
         next_id: Mutex::new(0),

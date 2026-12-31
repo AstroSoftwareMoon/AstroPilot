@@ -13,6 +13,7 @@
 //! still writing the second line. After a turn the brain waits until the
 //! screen actually changed (difference hash) instead of sleeping a fixed time.
 
+use crate::elements::{self, Element, ElementRef};
 use crate::frame::Frame;
 use crate::grammar::{Command, LineParser, ParseError};
 use crate::i18n::Lang;
@@ -21,6 +22,7 @@ use crate::journal::{Journal, Record};
 use crate::mode::Mode;
 use crate::platform::Platform;
 use crate::prompt;
+use crate::providers::sse::CutOff;
 use crate::providers::{PlanRequest, Planner};
 use crate::routines::RoutineBook;
 use crate::safety::{Gate, GateContext, Verdict};
@@ -42,16 +44,41 @@ pub trait Screen: Send + Sync {
     fn front_app(&self) -> Option<String> {
         None
     }
+    /// Controls of the window in front, from the accessibility tree. Empty
+    /// when the app or the platform does not tell.
+    async fn elements(&self) -> Vec<Element> {
+        Vec::new()
+    }
     /// Pointer position in screen points.
     fn pointer(&self) -> Option<(i32, i32)> {
         None
     }
 }
 
+/// What to do with an element through the accessibility API.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ElementAction {
+    Press,
+    Focus,
+    SetText(String),
+}
+
+/// What the brain looks at while it plans one turn.
+struct View {
+    frame: Frame,
+    elements: Vec<Element>,
+    app: Option<String>,
+}
+
 /// Turns commands into input.
 #[async_trait]
 pub trait Executor: Send + Sync {
     async fn execute(&self, cmd: &Command, frame: &Frame, mode: Mode) -> anyhow::Result<()>;
+    /// Act on an element without the pointer. `Ok(false)`: not possible here,
+    /// use the mouse. An error means the element changed or refused.
+    async fn act_on(&self, _el: &Element, _action: &ElementAction) -> anyhow::Result<bool> {
+        Ok(false)
+    }
     /// Let go of every held key and button.
     async fn release_all(&self) {}
 }
@@ -92,21 +119,70 @@ impl Confirmer for AllowAll {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Started { task_id: u64, text: String, mode: Mode, model: String, destination: String },
-    Instant { kind: String },
-    Thinking { step: u32 },
-    Line { raw: String, verb: String, label: Option<String>, screen: Option<(i32, i32)> },
-    Executed { raw: String, ms: u64 },
-    Shown { raw: String },
-    Refused { raw: String, reason: String },
-    AskConfirm { request: ConfirmRequest },
-    Confirmed { id: u64, yes: bool },
-    Invalid { raw: String, error: String },
-    Say { text: String },
-    Note { text: String },
-    Ink { raw: String, screen: Option<(i32, i32)> },
-    Finished { task_id: u64, outcome: OutcomeKind, summary: String, steps: u32, actions: u32, ms: u64 },
-    Error { message: String },
+    Started {
+        task_id: u64,
+        text: String,
+        mode: Mode,
+        model: String,
+        destination: String,
+    },
+    Instant {
+        kind: String,
+    },
+    Thinking {
+        step: u32,
+    },
+    Line {
+        raw: String,
+        verb: String,
+        label: Option<String>,
+        screen: Option<(i32, i32)>,
+    },
+    Executed {
+        raw: String,
+        ms: u64,
+    },
+    Shown {
+        raw: String,
+    },
+    Refused {
+        raw: String,
+        reason: String,
+    },
+    AskConfirm {
+        request: ConfirmRequest,
+    },
+    Confirmed {
+        id: u64,
+        yes: bool,
+    },
+    Invalid {
+        raw: String,
+        error: String,
+    },
+    Say {
+        text: String,
+    },
+    Note {
+        text: String,
+    },
+    /// `unit`: screen units per screenshot pixel, for sizes and distances.
+    Ink {
+        raw: String,
+        screen: Option<(i32, i32)>,
+        unit: f64,
+    },
+    Finished {
+        task_id: u64,
+        outcome: OutcomeKind,
+        summary: String,
+        steps: u32,
+        actions: u32,
+        ms: u64,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -155,7 +231,7 @@ impl Default for BrainSettings {
             platform: Platform::current(),
             max_steps: 12,
             max_actions: 60,
-            max_tokens: 1024,
+            max_tokens: 8192,
             confirm_timeout: Duration::from_secs(30),
             settle: Duration::from_millis(1500),
             app_notes: HashMap::new(),
@@ -259,8 +335,8 @@ impl Brain {
         let mut steps = 0;
         let kind = match lines {
             None => self.drive(&mut run, &mut steps).await,
-            Some(lines) => match self.screen.capture().await {
-                Ok(frame) => self.run_fixed(&mut run, &frame, lines).await,
+            Some(lines) => match self.look().await {
+                Ok(view) => self.run_fixed(&mut run, view, lines).await,
                 Err(e) => {
                     run.emit(Event::Error { message: format!("screen capture failed / no se pudo capturar la pantalla: {e}") });
                     OutcomeKind::Failed
@@ -279,10 +355,21 @@ impl Brain {
         Outcome { kind, summary, steps, actions: run.actions, executed: run.executed, ms }
     }
 
+    /// A fresh picture and the controls in it.
+    async fn look(&self) -> anyhow::Result<View> {
+        let (frame, elements) = tokio::join!(self.screen.capture(), self.controls());
+        Ok(View { frame: frame?, elements, app: self.screen.front_app() })
+    }
+
+    /// Slow or stuck apps must not hold the agent back: no list is fine.
+    async fn controls(&self) -> Vec<Element> {
+        tokio::time::timeout(Duration::from_millis(1500), self.screen.elements()).await.unwrap_or_default()
+    }
+
     async fn drive(&self, run: &mut Run<'_>, steps: &mut u32) -> OutcomeKind {
         // First frame: needed for instant commands, coordinates and the model.
         let t0 = Instant::now();
-        let mut frame = match self.screen.capture().await {
+        let frame = match self.screen.capture().await {
             Ok(f) => f,
             Err(e) => {
                 run.emit(Event::Error { message: format!("screen capture failed / no se pudo capturar la pantalla: {e}") });
@@ -290,23 +377,34 @@ impl Brain {
             }
         };
         run.journal.push(Record::new("capture").ms(t0.elapsed().as_millis() as u64));
+        let mut view = View { frame, elements: Vec::new(), app: self.screen.front_app() };
 
         // Routines and instant commands: no model at all.
         if self.settings.instant && self.settings.mode != Mode::Guide {
             if let Some(lines) = self.routine_lines(run.task) {
                 run.emit(Event::Instant { kind: "routine".into() });
-                return self.run_fixed(run, &frame, &lines).await;
+                view.elements = self.controls().await;
+                return self.run_fixed(run, view, &lines).await;
             }
-            let ctx = self.instant_context(&frame);
+            let ctx = self.instant_context(&view);
             if let Some(m) = match_instant(run.task, &ctx) {
                 run.emit(Event::Instant { kind: m.kind.to_string() });
                 if let Some(dy) = m.scroll_dy {
                     *self.last_scroll.lock().unwrap() = Some((Instant::now(), dy));
                 }
-                return self.run_fixed(run, &frame, &m.lines).await;
+                // The gate wants to know what is under a click and whether
+                // text goes into a password field; the rest runs at once.
+                if matches!(m.kind, "click" | "type" | "press") {
+                    view.elements = self.controls().await;
+                }
+                return self.run_fixed(run, view, &m.lines).await;
             }
         }
+        view.elements = self.controls().await;
 
+        let mut idle_turns = 0;
+        let mut last_turn: Vec<String> = Vec::new();
+        let mut repeats = 0;
         loop {
             if run.cancel.is_cancelled() {
                 return OutcomeKind::Stopped;
@@ -317,20 +415,17 @@ impl Brain {
             *steps += 1;
             run.acted_this_turn = false;
             run.emit(Event::Thinking { step: *steps });
-            let app = self.screen.front_app();
+            let frame = &view.frame;
+            let app = view.app.as_deref();
             let req = PlanRequest {
-                system: prompt::system_prompt(
-                    self.settings.platform,
-                    self.settings.mode,
-                    self.settings.lang,
-                    &self.app_notes(app.as_deref()),
-                ),
+                system: prompt::system_prompt(self.settings.platform, self.settings.mode, self.settings.lang, &self.app_notes(app)),
                 user: prompt::user_message(
                     run.task,
                     *steps,
                     self.settings.max_steps,
                     Some((frame.width, frame.height)),
-                    app.as_deref(),
+                    app,
+                    &elements::listing(&view.elements, |x, y| frame.from_screen(x, y)),
                     self.settings.mode,
                     self.settings.lang,
                     &run.history,
@@ -338,7 +433,6 @@ impl Brain {
                 ),
                 image_b64: Some(frame.base64()),
                 max_tokens: self.settings.max_tokens,
-                temperature: 0.2,
             };
             let t_req = Instant::now();
             let stream = tokio::select! {
@@ -354,7 +448,8 @@ impl Brain {
             };
             let mut parser = LineParser::new();
             let mut first_token = true;
-            let mut any_line = false;
+            let mut turn: Vec<String> = Vec::new();
+            let mut cut_off = false;
             loop {
                 let chunk = tokio::select! {
                     c = stream.next() => c,
@@ -363,6 +458,11 @@ impl Brain {
                 let Some(chunk) = chunk else { break };
                 let chunk = match chunk {
                     Ok(c) => c,
+                    // The half-written last line is dropped, never run.
+                    Err(e) if e.is::<CutOff>() => {
+                        cut_off = true;
+                        break;
+                    }
                     Err(e) => {
                         run.emit(Event::Error { message: e.to_string() });
                         return OutcomeKind::Failed;
@@ -373,8 +473,8 @@ impl Brain {
                     run.journal.push(Record::new("first_token").ms(t_req.elapsed().as_millis() as u64));
                 }
                 for line in parser.push(&chunk) {
-                    any_line = true;
-                    if let Some(k) = self.handle(run, &frame, app.as_deref(), line.raw, line.result).await {
+                    turn.push(line.raw.clone());
+                    if let Some(k) = self.handle(run, &view, line.raw, line.result).await {
                         return k;
                     }
                     if run.finished.is_some() {
@@ -382,37 +482,99 @@ impl Brain {
                     }
                 }
             }
-            for line in parser.finish() {
-                any_line = true;
-                if let Some(k) = self.handle(run, &frame, app.as_deref(), line.raw, line.result).await {
-                    return k;
-                }
-                if run.finished.is_some() {
-                    return OutcomeKind::Done;
+            if !cut_off {
+                for line in parser.finish() {
+                    turn.push(line.raw.clone());
+                    if let Some(k) = self.handle(run, &view, line.raw, line.result).await {
+                        return k;
+                    }
+                    if run.finished.is_some() {
+                        return OutcomeKind::Done;
+                    }
                 }
             }
-            if !any_line {
+            if turn.is_empty() {
                 let said = parser.prose.join(" ");
                 if !said.is_empty() {
                     run.emit(Event::Say { text: said.chars().take(400).collect() });
                 }
+                idle_turns += 1;
+                if idle_turns >= 2 {
+                    let message = if cut_off {
+                        "the model used its whole reply without writing a command / el modelo gastó toda su respuesta sin escribir ninguna orden"
+                    } else {
+                        "the model wrote no command / el modelo no escribió ninguna orden"
+                    };
+                    run.emit(Event::Error { message: message.into() });
+                    return OutcomeKind::Failed;
+                }
+            } else {
+                idle_turns = 0;
             }
             // Dry-run and Guide: the screen does not change, one turn is the plan.
             if !self.settings.mode.acts() {
                 return OutcomeKind::Planned;
             }
             // Wait for the screen to settle, then look again.
-            let before = frame.clone();
-            frame = self.settle(&before, run.acted_this_turn, run.cancel).await.unwrap_or(before);
+            let settled = self.settle(&view.frame, run.acted_this_turn, run.cancel).await;
+            let moved = settled.as_ref().map(|f| f.changed_from(&view.frame)).unwrap_or(false);
+            // The same commands again and nothing moves: stop instead of
+            // burning through the step limit.
+            if !turn.is_empty() && turn == last_turn && !moved {
+                repeats += 1;
+                if repeats >= 2 {
+                    run.emit(Event::Error {
+                        message: "stuck: the same commands change nothing / atascado: las mismas órdenes no cambian nada".into(),
+                    });
+                    return OutcomeKind::Failed;
+                }
+            } else {
+                repeats = 0;
+            }
+            last_turn = turn;
+            if let Some(f) = settled {
+                view.frame = f;
+            }
+            view.elements = self.controls().await;
+            view.app = self.screen.front_app();
         }
     }
 
-    /// Lines from an instant command or a routine.
-    async fn run_fixed(&self, run: &mut Run<'_>, frame: &Frame, lines: &[String]) -> OutcomeKind {
-        let app = self.screen.front_app();
-        for l in lines {
+    /// Lines from an instant command, a routine or another agent.
+    async fn run_fixed(&self, run: &mut Run<'_>, mut view: View, lines: &[String]) -> OutcomeKind {
+        for (i, l) in lines.iter().enumerate() {
             let parsed = crate::grammar::parse_line(l).and_then(|c| c.ok_or(ParseError::Args { verb: l.clone(), need: "a command" }));
-            if let Some(k) = self.handle(run, frame, app.as_deref(), l.clone(), parsed).await {
+            if let Ok(cmd) = &parsed {
+                // Between steps the app moves on: look again, and give the
+                // next control a moment to appear.
+                if i > 0 && run.acted_this_turn {
+                    if let Some(f) = self.settle(&view.frame, true, run.cancel).await {
+                        view.frame = f;
+                    }
+                    view.elements = self.controls().await;
+                    view.app = self.screen.front_app();
+                    run.acted_this_turn = false;
+                }
+                if let Some(el @ ElementRef::Named { .. }) = cmd.element() {
+                    let deadline = Instant::now() + Duration::from_secs(4);
+                    while elements::find(&view.elements, el).is_err() {
+                        if run.cancel.is_cancelled() {
+                            return OutcomeKind::Stopped;
+                        }
+                        if !self.settings.mode.acts() || Instant::now() >= deadline {
+                            let e = elements::find(&view.elements, el).unwrap_err();
+                            run.emit(Event::Refused { raw: l.clone(), reason: e.to_string() });
+                            // The rest of a routine makes no sense without this step.
+                            return OutcomeKind::Failed;
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        if let Ok(v) = self.look().await {
+                            view = v;
+                        }
+                    }
+                }
+            }
+            if let Some(k) = self.handle(run, &view, l.clone(), parsed).await {
                 return k;
             }
             if run.finished.is_some() {
@@ -427,14 +589,8 @@ impl Brain {
     }
 
     /// Handle one line. `Some(kind)` ends the task.
-    async fn handle(
-        &self,
-        run: &mut Run<'_>,
-        frame: &Frame,
-        app: Option<&str>,
-        raw: String,
-        parsed: Result<Command, ParseError>,
-    ) -> Option<OutcomeKind> {
+    async fn handle(&self, run: &mut Run<'_>, view: &View, raw: String, parsed: Result<Command, ParseError>) -> Option<OutcomeKind> {
+        let frame = &view.frame;
         let mut cmd = match parsed {
             Ok(c) => c,
             Err(e) => {
@@ -469,9 +625,33 @@ impl Brain {
                 *key = self.settings.platform.primary().to_string();
             }
         }
-        let raw = cmd.to_line();
-        let screen_pt = cmd.target().map(|(x, y)| frame.to_screen(x, y));
-        run.emit(Event::Line { raw: raw.clone(), verb: cmd.verb().into(), label: cmd.label().map(str::to_string), screen: screen_pt });
+        // `press #12` → the element itself; stale or made-up numbers stop here.
+        let element = match cmd.element().map(|r| elements::find(&view.elements, r)) {
+            None => None,
+            Some(Ok(e)) => Some(e.clone()),
+            Some(Err(e)) => {
+                let raw = cmd.to_line();
+                run.emit(Event::Refused { raw: raw.clone(), reason: e.to_string() });
+                run.history.push(format!("{raw}  → failed: {e}"));
+                return None;
+            }
+        };
+        // What really is at the target, whatever the model calls it.
+        let under: Vec<&Element> = match (&element, &cmd) {
+            (Some(e), _) => vec![e],
+            (None, Command::Click { x, y, .. }) => {
+                let (sx, sy) = frame.to_screen(*x, *y);
+                elements::all_at(&view.elements, sx, sy)
+            }
+            _ => Vec::new(),
+        };
+        let raw = stable_line(&cmd, element.as_ref(), &under, &view.elements);
+        let screen_pt = match &element {
+            Some(e) => Some(e.center()),
+            None => cmd.target().map(|(x, y)| frame.to_screen(x, y)),
+        };
+        let label = element.as_ref().map(|e| e.name.clone()).or_else(|| cmd.label().map(str::to_string));
+        run.emit(Event::Line { raw: raw.clone(), verb: cmd.verb().into(), label, screen: screen_pt });
 
         if let Some((x, y)) = cmd.target() {
             if (cmd.is_mutating() || matches!(cmd, Command::Move { .. })) && !frame.contains(x, y) {
@@ -511,7 +691,7 @@ impl Brain {
                 return None;
             }
             c if c.is_ink() => {
-                run.emit(Event::Ink { raw: raw.clone(), screen: screen_pt });
+                run.emit(Event::Ink { raw: raw.clone(), screen: screen_pt, unit: frame.scale_x });
                 return None;
             }
             _ => {}
@@ -522,9 +702,24 @@ impl Brain {
             run.emit(Event::Refused { raw, reason: "action budget used up / presupuesto de acciones agotado".into() });
             return Some(OutcomeKind::StepLimit);
         }
+        let real: Vec<String> = under.iter().map(|e| e.name.clone()).collect();
+        let secure = match (&element, &cmd) {
+            (Some(e), _) => e.secure,
+            (None, Command::Type { .. }) => view.elements.iter().any(|e| e.focused && e.secure),
+            _ => false,
+        };
         let announced = if cmd.is_mutating() { run.announced.take() } else { None };
-        let verdict =
-            self.gate.assess(&cmd, &GateContext { mode: self.settings.mode, task: run.task, app, announced: announced.as_deref() });
+        let verdict = self.gate.assess(
+            &cmd,
+            &GateContext {
+                mode: self.settings.mode,
+                task: run.task,
+                app: view.app.as_deref(),
+                announced: announced.as_deref(),
+                real: &real,
+                secure,
+            },
+        );
         match verdict {
             Verdict::Allow => {}
             Verdict::Deny(reason) => {
@@ -573,7 +768,7 @@ impl Brain {
         }
         let t = Instant::now();
         let res = tokio::select! {
-            r = self.executor.execute(&cmd, frame, self.settings.mode) => r,
+            r = self.perform(&cmd, element.as_ref(), frame) => r,
             _ = run.cancel.cancelled() => return Some(OutcomeKind::Stopped),
         };
         let ms = t.elapsed().as_millis() as u64;
@@ -596,22 +791,50 @@ impl Brain {
         }
     }
 
-    /// Poll until the screen differs from `before` (or the settle time passes).
+    /// Do it: elements through the accessibility API in Background mode (the
+    /// pointer never moves), with the mouse in Drive mode or as a fallback.
+    async fn perform(&self, cmd: &Command, element: Option<&Element>, frame: &Frame) -> anyhow::Result<()> {
+        let mode = self.settings.mode;
+        let Some(el) = element else { return self.executor.execute(cmd, frame, mode).await };
+        anyhow::ensure!(el.enabled, "it is disabled / está desactivado");
+        let action = match cmd {
+            Command::ElType { text, .. } => ElementAction::SetText(text.clone()),
+            Command::ElFocus { .. } => ElementAction::Focus,
+            _ => ElementAction::Press,
+        };
+        if mode == Mode::Background && self.executor.act_on(el, &action).await? {
+            return Ok(());
+        }
+        let (sx, sy) = el.center();
+        let (x, y) = frame.from_screen(sx, sy);
+        anyhow::ensure!(frame.contains(x, y), "it is outside the captured screen / está fuera de la pantalla capturada");
+        let click = Command::Click { x, y, button: Default::default(), count: 1, label: Some(el.name.clone()) };
+        self.executor.execute(&click, frame, mode).await?;
+        if let ElementAction::SetText(text) = action {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let all = Command::Press { keys: vec![self.settings.platform.primary().into(), "a".into()] };
+            self.executor.execute(&all, frame, mode).await?;
+            self.executor.execute(&Command::Type { text }, frame, mode).await?;
+        }
+        Ok(())
+    }
+
+    /// After acting: wait until the picture changes and stops changing (or
+    /// the settle time passes). Returns the newest picture.
     async fn settle(&self, before: &Frame, acted: bool, cancel: &CancellationToken) -> Option<Frame> {
         let deadline = Instant::now() + if acted { self.settings.settle } else { Duration::from_millis(200) };
-        let mut last = None;
+        let mut last: Option<Frame> = None;
         loop {
             if cancel.is_cancelled() {
                 return last;
             }
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(90)).await;
             if let Ok(f) = self.screen.capture().await {
-                let changed = f.changed_from(before);
+                let still = last.as_ref().map(|l| !f.changed_from(l)).unwrap_or(false);
+                let done = still && f.changed_from(before);
                 last = Some(f);
-                if changed {
-                    // Give animations a moment, then take the final picture.
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    return self.screen.capture().await.ok().or(last);
+                if done {
+                    return last;
                 }
             }
             if Instant::now() >= deadline {
@@ -620,10 +843,11 @@ impl Brain {
         }
     }
 
-    fn instant_context(&self, frame: &Frame) -> InstantContext {
+    fn instant_context(&self, view: &View) -> InstantContext {
+        let frame = &view.frame;
         let mut ctx = InstantContext::new(frame.width as i32, frame.height as i32, self.settings.platform);
         ctx.pointer = self.screen.pointer().map(|(x, y)| frame.from_screen(x, y)).filter(|(x, y)| frame.contains(*x, *y));
-        ctx.app = self.screen.front_app().map(|a| a.to_lowercase());
+        ctx.app = view.app.as_ref().map(|a| a.to_lowercase());
         ctx.last_scroll = *self.last_scroll.lock().unwrap();
         ctx
     }
@@ -632,6 +856,26 @@ impl Brain {
         let book = self.routines.as_ref()?.lock().ok()?;
         book.matching(task).map(|r| r.lines.clone())
     }
+}
+
+/// The line as history and routines keep it: by name when one control on
+/// screen has that name, so it still works after the window moves.
+fn stable_line(cmd: &Command, element: Option<&Element>, under: &[&Element], all: &[Element]) -> String {
+    let named = |e: &Element| {
+        let r = e.by_name();
+        (!e.name.trim().is_empty() && elements::find(all, &r).is_ok()).then_some(r)
+    };
+    let plain_click = matches!(cmd, Command::Click { count: 1, button: crate::grammar::MouseButton::Left, .. });
+    let stable = match (cmd, element) {
+        (Command::ElPress { .. }, Some(e)) => named(e).map(|el| Command::ElPress { el }),
+        (Command::ElFocus { .. }, Some(e)) => named(e).map(|el| Command::ElFocus { el }),
+        (Command::ElType { text, .. }, Some(e)) => named(e).map(|el| Command::ElType { el, text: text.clone() }),
+        _ if plain_click && under.len() == 1 => {
+            named(under[0]).map(|el| if under[0].editable { Command::ElFocus { el } } else { Command::ElPress { el } })
+        }
+        _ => None,
+    };
+    stable.as_ref().unwrap_or(cmd).to_line()
 }
 
 #[cfg(test)]
@@ -730,6 +974,105 @@ mod tests {
         assert!(rec.0.lock().unwrap().is_empty());
         assert!(evs.iter().any(|e| matches!(e, Event::Ink { .. })));
         assert!(evs.iter().any(|e| matches!(e, Event::Say { .. })));
+    }
+
+    /// A form with a search field, a button and a password, plus a planner
+    /// that says whatever the test wants.
+    struct Form;
+    #[async_trait]
+    impl Screen for Form {
+        async fn capture(&self) -> anyhow::Result<Frame> {
+            Frame::from_rgba(demo_desktop(1280, 800, ""), 1280, 800, (0, 0), 640)
+        }
+        async fn elements(&self) -> Vec<Element> {
+            let el = |id, role: &str, name: &str, x| Element {
+                id,
+                role: role.into(),
+                name: name.into(),
+                rect: (x, 100, 80, 20),
+                enabled: true,
+                editable: role == "textfield",
+                ..Default::default()
+            };
+            let mut pw = el(3, "textfield", "Password", 300);
+            pw.secure = true;
+            vec![el(1, "textfield", "Search", 100), el(2, "button", "Send", 200), pw]
+        }
+    }
+    struct Says(Mutex<Vec<&'static str>>);
+    #[async_trait]
+    impl Planner for Says {
+        fn name(&self) -> String {
+            "test".into()
+        }
+        fn destination(&self) -> String {
+            "nobody".into()
+        }
+        async fn stream(&self, req: PlanRequest) -> anyhow::Result<crate::providers::TextStream> {
+            assert!(req.user.contains("#2 button \"Send\" @120,55"), "{}", req.user);
+            let mut g = self.0.lock().unwrap();
+            let reply = if g.len() > 1 { g.remove(0) } else { g[0] };
+            let mut items: Vec<anyhow::Result<String>> = vec![Ok(reply.trim_end_matches('✂').to_string())];
+            if reply.ends_with('✂') {
+                items.push(Err(CutOff.into()));
+            }
+            Ok(futures::stream::iter(items).boxed())
+        }
+    }
+    fn form(mode: Mode, exec: Arc<Recorder>, confirmer: Arc<dyn Confirmer>, replies: Vec<&'static str>) -> Brain {
+        let settings = BrainSettings { mode, settle: Duration::from_millis(10), platform: Platform::Linux, ..Default::default() };
+        Brain::new(Arc::new(Says(Mutex::new(replies))), Arc::new(Form), exec, confirmer, Gate::default(), settings)
+    }
+
+    #[tokio::test]
+    async fn acts_on_elements_by_number() {
+        let rec = Arc::new(Recorder::default());
+        let b = form(Mode::Drive, rec.clone(), Arc::new(DenyAll), vec!["type #1 \"Jev\"\npress #9\ndone \"ok\"\n"]);
+        let (out, evs) = go(&b, "look for Jev").await;
+        assert_eq!(out.kind, OutcomeKind::Done, "{evs:?}");
+        assert_eq!(rec.0.lock().unwrap().clone(), vec!["click 70 55 \"Search\"", "press ctrl+a", "type \"Jev\""]);
+        // Kept by name, so a routine survives a moved window.
+        assert_eq!(out.executed, vec!["type [textfield \"Search\"] \"Jev\""]);
+        assert!(evs.iter().any(|e| matches!(e, Event::Refused { raw, .. } if raw == "press #9")));
+    }
+
+    #[tokio::test]
+    async fn a_mislabelled_click_still_asks() {
+        let rec = Arc::new(Recorder::default());
+        // The model says "Search", but the pixel is on Send.
+        let b = form(Mode::Drive, rec.clone(), Arc::new(DenyAll), vec!["click 120 55 \"Search\"\n"]);
+        assert_eq!(go(&b, "look for Jev").await.0.kind, OutcomeKind::Declined);
+        let b = form(Mode::Drive, rec.clone(), Arc::new(DenyAll), vec!["type #3 \"hello\"\n"]);
+        assert_eq!(go(&b, "look for Jev").await.0.kind, OutcomeKind::Declined);
+        assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn half_a_line_never_runs() {
+        let rec = Arc::new(Recorder::default());
+        let b = form(Mode::Drive, rec.clone(), Arc::new(DenyAll), vec!["wait 1\nclick 51✂", "done\n"]);
+        assert_eq!(go(&b, "look for Jev").await.0.kind, OutcomeKind::Done);
+        assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stops_when_stuck_or_silent() {
+        let rec = Arc::new(Recorder::default());
+        let b = form(Mode::Drive, rec.clone(), Arc::new(DenyAll), vec!["click 5 5 \"x\"\n"]);
+        assert_eq!(go(&b, "look for Jev").await.0.kind, OutcomeKind::Failed);
+        assert_eq!(rec.0.lock().unwrap().len(), 3);
+        let b = form(Mode::Drive, rec, Arc::new(DenyAll), vec!["I cannot help with that."]);
+        assert_eq!(go(&b, "look for Jev").await.0.steps, 2);
+    }
+
+    #[tokio::test]
+    async fn routines_find_controls_by_name() {
+        let rec = Arc::new(Recorder::default());
+        let b = form(Mode::Drive, rec.clone(), Arc::new(DenyAll), vec!["done\n"]);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let out = b.run_lines("r", &["type [textfield \"search\"] \"x\"".into()], &tx, CancellationToken::new()).await;
+        assert_eq!(out.kind, OutcomeKind::Done);
+        assert_eq!(rec.0.lock().unwrap()[0], "click 70 55 \"Search\"");
     }
 
     #[tokio::test]

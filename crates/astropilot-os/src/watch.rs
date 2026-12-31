@@ -1,5 +1,5 @@
 //! The watchdog: **Esc twice within one second stops everything**, and in
-//! Drive and Dry-run modes, moving the mouse or typing yourself takes over.
+//! Drive mode, moving the mouse or typing yourself takes over.
 //! It polls the keyboard and pointer on its own thread (device_query), and
 //! ignores the input AstroPilot itself posts.
 
@@ -25,7 +25,7 @@ pub const TAKEOVER_PX: i32 = 24;
 pub const OWN_INPUT_GRACE_MS: u64 = 350;
 
 pub struct Watchdog {
-    /// Report take-overs (Drive and Dry-run while a task runs).
+    /// Report take-overs (Drive mode while a task runs).
     pub takeover: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
 }
@@ -49,7 +49,7 @@ impl Watchdog {
                 let mut last_esc: Option<Instant> = None;
                 let mut esc_down = false;
                 let mut keys_before: Vec<Keycode> = Vec::new();
-                let mut last_pos: Option<(i32, i32)> = None;
+                let mut anchor = (0, 0);
                 while r.load(Ordering::Relaxed) {
                     let keys = dev.get_keys();
                     let mouse = dev.get_mouse();
@@ -69,17 +69,20 @@ impl Watchdog {
                     }
                     esc_down = esc;
 
-                    if t.load(Ordering::Relaxed) && !own {
-                        let moved = last_pos.map(|(lx, ly)| (lx - x).abs() + (ly - y).abs() > TAKEOVER_PX).unwrap_or(false);
+                    // Where the pointer was left after our own last action (or
+                    // before the user started moving): any distance from
+                    // there, fast or slow, is the user.
+                    let watching = t.load(Ordering::Relaxed);
+                    if own || !watching {
+                        anchor = (x, y);
+                    } else {
+                        let moved = (anchor.0 - x).abs() + (anchor.1 - y).abs() > TAKEOVER_PX;
                         let typed = keys.iter().any(|k| !keys_before.contains(k) && *k != Keycode::Escape);
                         let clicked = mouse.button_pressed.iter().skip(1).any(|b| *b);
                         if moved || typed || clicked {
                             t.store(false, Ordering::Relaxed);
                             on_event(WatchEvent::TakeOver);
                         }
-                    }
-                    if !own {
-                        last_pos = Some((x, y));
                     }
                     keys_before = keys;
                     std::thread::sleep(Duration::from_millis(25));

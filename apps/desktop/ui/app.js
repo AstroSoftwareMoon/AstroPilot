@@ -1,5 +1,5 @@
 import { icon, MARK } from "./icons.js";
-import { t, setLang, getLang } from "./i18n.js";
+import { t, setLang, getLang, loc, esc } from "./i18n.js";
 
 const T = window.__TAURI__;
 const invoke = (cmd, args) => T.core.invoke(cmd, args);
@@ -7,10 +7,6 @@ const listen = (ev, cb) => T.event.listen(ev, cb);
 const openUrl = (u) => (T.opener ? T.opener.openUrl(u) : window.open(u, "_blank"));
 
 const $ = (s, r = document) => r.querySelector(s);
-// Reasons from the Rust core come as "English / Español": show one.
-const loc = (s) => { s = String(s ?? ""); const i = s.indexOf(" / "); if (i < 0) return s; const [en, es] = [s.slice(0, i), s.slice(i + 3)]; return getLang() === "es" ? es : en; };
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
 let S = null; // snapshot from Rust
 let page = "pilot";
 let run = { status: "idle", step: 0, lines: [], outcome: null, summary: "" };
@@ -129,7 +125,7 @@ function pilot() {
   const hk = (S.config.hotkey || "").replace("CommandOrControl", S.platform === "macOS" ? "⌘" : "Ctrl");
   return `
   <div class="head"><div><h1>${t("hello")}</h1><p>${t("hello_sub")}</p></div>
-    <div class="muted" style="font-size:13px;text-align:right">${t("hold")} <span class="kbd">${esc(hk)}</span> ${t("to_talk")}<br><span class="kbd">Esc</span> <span class="kbd">Esc</span> ${t("esc_twice")}</div></div>
+    <div class="muted" style="font-size:13px;text-align:right">${t("hold")} <span class="kbd">${esc(hk)}</span> ${t("to_talk")} · ${t("tap_to_type")}<br><span class="kbd">Esc</span> <span class="kbd">Esc</span> ${t("esc_twice")}</div></div>
   <div class="glass ask">
     <button class="mic" id="mic" title="Push to talk">${icon("mic")}</button>
     <input id="q" autocomplete="off" spellcheck="false" placeholder="${esc(t("ask_ph"))}">
@@ -199,7 +195,7 @@ function bindPilot() {
     }),
   );
   document.querySelectorAll(".sugg button").forEach((b) => b.addEventListener("click", () => ((q.value = b.dataset.s), q.dispatchEvent(new Event("input")), q.focus())));
-  $("#mic").addEventListener("click", () => (recorder ? stopRec() : startRec()));
+  $("#mic").addEventListener("click", () => (recording ? stopRec() : startRec()));
 }
 
 async function start(text) {
@@ -211,6 +207,10 @@ async function start(text) {
   try {
     await invoke("run_task", { text });
   } catch (e) {
+    if (await consent(e, () => start(text))) {
+      run.status = "idle";
+      return renderPage();
+    }
     run.status = "failed";
     run.lines.push({ k: "bad", i: "!", text: loc(String(e)) });
     renderPage();
@@ -291,36 +291,44 @@ function hideConfirm() {
 }
 
 /* ---------- voice ---------- */
-let recorder = null;
-let chunks = [];
+let recording = false;
 async function startRec() {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    chunks = [];
-    recorder = new MediaRecorder(stream);
-    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    recorder.onstop = async () => {
-      stream.getTracks().forEach((tr) => tr.stop());
-      const blob = new Blob(chunks, { type: recorder?.mimeType || "audio/webm" });
-      recorder = null;
-      $("#mic")?.classList.remove("rec");
-      if (blob.size < 2000) return;
-      const b64 = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); });
-      try {
-        const text = await invoke("transcribe", { audioB64: b64, mime: blob.type || "audio/webm" });
-        if (text) {
-          const q = $("#q");
-          if (q) q.value = text;
-          toast(`${t("heard")}: ${text}`);
-          start(text);
-        }
-      } catch (e) { toast(loc(String(e))); }
-    };
-    recorder.start();
+    await invoke("mic_start");
+    recording = true;
     $("#mic")?.classList.add("rec");
-  } catch { toast(t("err_no_mic")); }
+  } catch (e) {
+    if (!(await consent(e, startRec))) toast(loc(String(e)));
+  }
 }
-function stopRec() { if (recorder && recorder.state !== "inactive") recorder.stop(); }
+async function stopRec() {
+  recording = false;
+  $("#mic")?.classList.remove("rec");
+  try {
+    const text = await invoke("mic_stop");
+    if (text) {
+      toast(`${t("heard")}: ${text}`);
+      start(text);
+    }
+  } catch (e) { toast(loc(String(e))); }
+}
+
+/* ---------- consent: who gets the screen, asked once ---------- */
+async function consent(error, retry) {
+  const m = String(error).match(/^consent:(.*)$/);
+  if (!m) return false;
+  const to = m[1].split("|");
+  const bg = document.createElement("div");
+  bg.className = "modal-bg";
+  bg.innerHTML = `<div class="glass modal"><h2>${icon("lock")} ${t("share_title")}</h2><p class="lead">${esc(t("share_lead", { to: to.map(loc).join(", ") }))}</p>
+    <div class="notice"><div>• ${t("share_1")}</div><div>• ${t("share_2")}</div><div>• ${t("share_3")}</div></div>
+    <p class="muted" style="font-size:13px">${t("share_4")}</p>
+    <div class="modal-foot"><button class="btn btn-ghost" id="cn">${t("cancel")}</button><button class="btn btn-primary" id="cy">${icon("check")}${t("agree")}</button></div></div>`;
+  document.body.appendChild(bg);
+  $("#cn", bg).onclick = () => bg.remove();
+  $("#cy", bg).onclick = async () => { await invoke("agree_to_share", { to }); bg.remove(); await refresh(); retry(); };
+  return true;
+}
 
 /* ---------- history ---------- */
 const outcomeChip = (o) => {
@@ -529,9 +537,9 @@ async function main() {
   await listen("update-available", async () => { forceUpdateBanner = true; await refresh(); shell(); });
   await listen("update-checked", (e) => !e.payload && toast(t("upd_none")));
   await listen("watchdog", (e) => toast(e.payload === "stop" ? t("watch_stop") : t("watch_take")));
-  await listen("ptt", (e) => {
+  await listen("voice-failed", async (e) => {
     if (page !== "pilot") go("pilot");
-    if (e.payload === "down") { $("#q")?.focus(); startRec(); } else stopRec();
+    if (!(await consent(e.payload, () => {}))) toast(loc(e.payload));
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && run.status === "running") invoke("stop"); });
   if (!S.onboarded) onboarding();

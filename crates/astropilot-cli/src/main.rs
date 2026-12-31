@@ -12,7 +12,7 @@ use astropilot_core::providers::{self, Credentials, ProviderSpec, VENDORS};
 use astropilot_core::routines::RoutineBook;
 use astropilot_core::safety::Gate;
 use astropilot_core::{journal, update, Brain, BrainSettings, Confirmer, Lang, Mode, Platform};
-use astropilot_os::{DemoExecutor, DemoScreen, DesktopExecutor, DesktopScreen, WatchEvent, Watchdog};
+use astropilot_os::{DemoExecutor, DemoScreen, DesktopExecutor, DesktopScreen, WatchEvent, Watchdog, Window};
 use clap::{Parser, Subcommand};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -56,6 +56,15 @@ enum Cmd {
         /// Answer yes to every confirmation (dangerous; only with --fake or in tests).
         #[arg(long)]
         yes: bool,
+        /// Accept sending the screen to the model's provider without asking.
+        #[arg(long)]
+        share: bool,
+        /// Seconds to switch to the app to work in before acting.
+        #[arg(long)]
+        delay: Option<u64>,
+        /// Talk instead of typing: records until you press Enter.
+        #[arg(long)]
+        voice: bool,
         /// Transcribe this audio file and use it as the task.
         #[arg(long)]
         voice_file: Option<std::path::PathBuf>,
@@ -64,6 +73,12 @@ enum Cmd {
         /// Display to capture (0 = primary).
         #[arg(long)]
         display: Option<usize>,
+    },
+    /// List the controls AstroPilot can name in the window in front.
+    Look {
+        /// Seconds to switch to that window first.
+        #[arg(long, default_value_t = 3)]
+        delay: u64,
     },
     /// Offline demo on a simulated desktop. No key, no network.
     Demo {
@@ -120,6 +135,8 @@ enum RoutineCmd {
 /// Answers confirmations on the terminal. No answer before the timeout means no.
 struct TerminalConfirmer {
     lang: Lang,
+    /// Answering means touching the keyboard: that is not taking over.
+    takeover: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[async_trait::async_trait]
@@ -127,6 +144,8 @@ impl Confirmer for TerminalConfirmer {
     async fn confirm(&self, req: astropilot_core::ConfirmRequest) -> bool {
         let l = self.lang;
         eprintln!("  {} [y/N] ({}s) ", l.t("Allow it?", "¿Lo permites?"), req.timeout_s);
+        let watching = self.takeover.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let window = Window::in_front();
         let answer = tokio::task::spawn_blocking(|| {
             let mut s = String::new();
             std::io::stdin().read_line(&mut s).ok();
@@ -134,8 +153,81 @@ impl Confirmer for TerminalConfirmer {
         })
         .await
         .unwrap_or_default();
+        // Back to the app: the next keystrokes are for it, not for the terminal.
+        if let Some(w) = window {
+            w.focus();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        self.takeover.store(watching, std::sync::atomic::Ordering::Relaxed);
         matches!(answer.trim().to_lowercase().as_str(), "y" | "yes" | "s" | "si" | "sí")
     }
+}
+
+#[derive(Default)]
+struct RunFlags {
+    fake: bool,
+    yes: bool,
+    share: bool,
+    delay: Option<u64>,
+    max_steps: Option<u32>,
+    display: usize,
+}
+
+async fn countdown(seconds: u64, lang: Lang) {
+    if seconds > 0 {
+        eprintln!(
+            "{}",
+            ui::amber(&format!("{} {seconds} s…", lang.t("Switch to the app to work in:", "Cambia a la app en la que trabajar:")))
+        );
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+    }
+}
+
+/// Ask once per provider, and remember the yes.
+fn agree_to_share(cfg: &Config, lang: Lang, to: &[String]) -> anyhow::Result<bool> {
+    let new: Vec<String> = to.iter().filter(|w| !cfg.consented.contains(w)).cloned().collect();
+    if new.is_empty() {
+        return Ok(true);
+    }
+    let who = new.join(", ");
+    eprintln!(
+        "{} {}",
+        ui::amber("!"),
+        match lang {
+            Lang::En => format!("While a task runs, AstroPilot sends your screen, the names and contents of the controls on it (never password fields) and your request to {who}."),
+            Lang::Es => format!("Mientras dura una tarea, AstroPilot envía tu pantalla, los nombres y contenidos de sus controles (nunca los campos de contraseña) y tu petición a {who}."),
+        }
+    );
+    if !atty_stdin() {
+        anyhow::bail!("{}", lang.t("add --share to accept this", "añade --share para aceptarlo"));
+    }
+    eprintln!("{}", lang.t("Agree? [y/N]", "¿De acuerdo? [s/N]"));
+    let mut s = String::new();
+    std::io::stdin().read_line(&mut s)?;
+    let yes = matches!(s.trim().to_lowercase().as_str(), "y" | "yes" | "s" | "si" | "sí");
+    if yes {
+        let mut c = cfg.clone();
+        c.consented.extend(new);
+        c.save()?;
+    }
+    Ok(yes)
+}
+
+/// Record until Enter, then turn it into text.
+async fn listen(cfg: &Config, lang: Lang, creds: &Credentials) -> anyhow::Result<String> {
+    let spec = astropilot_core::stt::SttSpec::parse(&cfg.stt, creds)?;
+    let rec = astropilot_os::Recorder::start()?;
+    eprintln!("{}", ui::cyan(lang.t("● Listening… press Enter when done.", "● Escuchando… pulsa Intro al terminar.")));
+    tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new())).await??;
+    let clip = rec.finish();
+    anyhow::ensure!(
+        clip.peak > 0.005,
+        "{}",
+        lang.t("the microphone is silent: is it muted or not allowed?", "el micrófono no capta nada: ¿está silenciado o sin permiso?")
+    );
+    let text = astropilot_core::stt::transcribe(&spec, creds, clip.wav, "audio/wav", Some(&cfg.stt_language)).await?;
+    eprintln!("{} {text}", ui::dim(lang.t("heard:", "entendido:")));
+    Ok(text)
 }
 
 fn lang_of(cli_lang: &Option<String>, cfg: &Config) -> Lang {
@@ -145,9 +237,10 @@ fn lang_of(cli_lang: &Option<String>, cfg: &Config) -> Lang {
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ASTROPILOT_LOG").unwrap_or_else(|_| "warn".into()))
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ASTROPILOT_LOG").unwrap_or_else(|_| "warn,enigo=error".into()))
         .with_writer(std::io::stderr)
         .init();
+    astropilot_os::use_real_pixels();
     let cli = Cli::parse();
     let cfg = Config::load();
     let lang = lang_of(&cli.lang, &cfg);
@@ -163,11 +256,13 @@ async fn main() {
 
 async fn real_main(cli: Cli, cfg: Config, lang: Lang) -> anyhow::Result<i32> {
     match cli.cmd {
-        Cmd::Run { text, provider, fallbacks, mode, live, fake, yes, voice_file, max_steps, display } => {
+        Cmd::Run { text, provider, fallbacks, mode, live, fake, yes, share, delay, voice, voice_file, max_steps, display } => {
             let mut task = text.join(" ");
             let mut creds = Credentials::from_env();
             creds.base_urls.extend(cfg.base_urls.clone());
-            if let Some(path) = voice_file {
+            if voice {
+                task = listen(&cfg, lang, &creds).await?;
+            } else if let Some(path) = voice_file {
                 let audio = std::fs::read(&path).with_context(|| path.display().to_string())?;
                 let spec = astropilot_core::stt::SttSpec::parse(&cfg.stt, &creds)?;
                 let mime = if path.extension().map(|e| e == "wav").unwrap_or(false) { "audio/wav" } else { "audio/webm" };
@@ -182,9 +277,17 @@ async fn real_main(cli: Cli, cfg: Config, lang: Lang) -> anyhow::Result<i32> {
             let mode = if live { Mode::Drive } else { mode.unwrap_or(Mode::DryRun) };
             let provider = provider.unwrap_or_else(|| cfg.provider.clone());
             let fallbacks = if fallbacks.is_empty() { cfg.fallbacks.clone() } else { fallbacks };
-            let code =
-                run_task(&cfg, lang, &task, &provider, &fallbacks, mode, fake, yes, max_steps, display.unwrap_or(cfg.display), &creds)
-                    .await?;
+            let code = run_task(
+                &cfg,
+                lang,
+                &task,
+                &provider,
+                &fallbacks,
+                mode,
+                RunFlags { fake, yes, share, delay, max_steps, display: display.unwrap_or(cfg.display) },
+                &creds,
+            )
+            .await?;
             notice::maybe_print(&cfg, lang).await;
             Ok(code)
         }
@@ -198,7 +301,25 @@ async fn real_main(cli: Cli, cfg: Config, lang: Lang) -> anyhow::Result<i32> {
                     "Demo sin conexión: un escritorio simulado y el modelo Demo. No se captura, envía ni pulsa nada real."
                 ))
             );
-            run_task(&cfg, lang, &task, "demo", &[], mode, true, true, None, 0, &creds).await
+            run_task(&cfg, lang, &task, "demo", &[], mode, RunFlags { fake: true, yes: true, ..Default::default() }, &creds).await
+        }
+        Cmd::Look { delay } => {
+            countdown(delay, lang).await;
+            let screen = DesktopScreen::new(cfg.display, cfg.frame_width);
+            let t = std::time::Instant::now();
+            let found = astropilot_core::Screen::elements(&screen).await;
+            print!("{}", astropilot_core::elements::listing(&found, |x, y| (x, y)));
+            eprintln!(
+                "{}",
+                ui::dim(&format!(
+                    "{}: {} {} · {} ms",
+                    astropilot_core::Screen::front_app(&screen).unwrap_or_else(|| "?".into()),
+                    found.len(),
+                    lang.t("controls", "controles"),
+                    t.elapsed().as_millis()
+                ))
+            );
+            Ok(if found.is_empty() { 1 } else { 0 })
         }
         Cmd::Doctor { ping } => doctor(&cfg, lang, ping).await,
         Cmd::Mcp => mcp::serve(cfg, lang).await.map(|_| 0),
@@ -335,14 +456,11 @@ async fn run_task(
     provider: &str,
     fallbacks: &[String],
     mode: Mode,
-    fake: bool,
-    yes: bool,
-    max_steps: Option<u32>,
-    display: usize,
+    flags: RunFlags,
     creds: &Credentials,
 ) -> anyhow::Result<i32> {
+    let RunFlags { fake, yes, share, delay, max_steps, display } = flags;
     let planner = providers::build_chain(provider, fallbacks, creds)?;
-    let spec = ProviderSpec::parse(provider)?;
     let mut settings = BrainSettings {
         mode,
         lang,
@@ -357,23 +475,7 @@ async fn run_task(
         settings.settle = Duration::from_millis(200);
     }
     let cancel = CancellationToken::new();
-    let confirmer: Arc<dyn Confirmer> = if yes && fake {
-        Arc::new(AllowAll)
-    } else if yes {
-        eprintln!(
-            "{}",
-            ui::amber(lang.t(
-                "--yes only works with --fake; confirmations will be asked.",
-                "--yes solo funciona con --fake; se pedirán confirmaciones."
-            ))
-        );
-        Arc::new(TerminalConfirmer { lang })
-    } else if atty_stdin() {
-        Arc::new(TerminalConfirmer { lang })
-    } else {
-        Arc::new(DenyAll)
-    };
-
+    let takeover: Arc<std::sync::atomic::AtomicBool>;
     let _watchdog;
     let brain = if fake {
         let state = Arc::new(Mutex::new(Default::default()));
@@ -381,28 +483,35 @@ async fn run_task(
             planner,
             Arc::new(DemoScreen::new(state.clone())),
             Arc::new(DemoExecutor { state }),
-            confirmer,
+            if yes {
+                Arc::new(AllowAll) as Arc<dyn Confirmer>
+            } else if atty_stdin() {
+                Arc::new(TerminalConfirmer { lang, takeover: Default::default() })
+            } else {
+                Arc::new(DenyAll)
+            },
             Gate::new(cfg.gate()),
             settings,
         )
     } else {
-        // Privacy: say once where the screen goes, before the first frame.
-        let dest = planner.destination();
-        if !spec.vendor().local && !cfg.consented.iter().any(|c| c == &dest) {
+        if yes {
             eprintln!(
-                "{} {}",
-                ui::amber("!"),
-                match lang {
-                    Lang::En => format!("AstroPilot sends your screen and the text of your request to {dest} while this task runs."),
-                    Lang::Es => format!("AstroPilot envía tu pantalla y el texto de tu petición a {dest} mientras dura esta tarea."),
-                }
+                "{}",
+                ui::amber(lang.t(
+                    "--yes only works with --fake; confirmations will be asked.",
+                    "--yes solo funciona con --fake; se pedirán confirmaciones."
+                ))
             );
+        }
+        // Privacy: nothing is captured before you know who gets it.
+        if !share && !agree_to_share(cfg, lang, &providers::recipients(provider, fallbacks, creds))? {
+            return Ok(1);
         }
         if mode == Mode::Drive && !cfg.allow_drive && !confirm_start(lang)? {
             return Ok(1);
         }
         let screen = DesktopScreen::new(display, cfg.frame_width);
-        let exec = DesktopExecutor::new()?;
+        let exec = DesktopExecutor::new()?.with_controls(screen.controls());
         let c2 = cancel.clone();
         let wd = Watchdog::start(screen.pointer_cell(), exec.last_input.clone(), move |ev| {
             match ev {
@@ -420,9 +529,11 @@ async fn run_task(
                 )
             );
         }
-        if let Some(w) = &wd {
-            w.takeover.store(matches!(mode, Mode::Drive | Mode::DryRun), std::sync::atomic::Ordering::Relaxed);
-        }
+        // From a terminal, the terminal is in front: time to switch.
+        countdown(delay.unwrap_or(if atty_stdin() { 3 } else { 0 }), lang).await;
+        takeover = wd.as_ref().map(|w| w.takeover.clone()).unwrap_or_default();
+        takeover.store(mode == Mode::Drive, std::sync::atomic::Ordering::Relaxed);
+        let confirmer: Arc<dyn Confirmer> = if atty_stdin() { Arc::new(TerminalConfirmer { lang, takeover }) } else { Arc::new(DenyAll) };
         _watchdog = wd;
         let mut b = Brain::new(planner, Arc::new(screen), Arc::new(exec), confirmer, Gate::new(cfg.gate()), settings);
         b.routines = Some(Arc::new(Mutex::new(RoutineBook::load(&config::routines_path()))));
@@ -512,8 +623,7 @@ async fn doctor(cfg: &Config, lang: Lang, ping: bool) -> anyhow::Result<i32> {
                             system: "Reply with the word ok.".into(),
                             user: "ping".into(),
                             image_b64: None,
-                            max_tokens: 16,
-                            temperature: 0.0,
+                            max_tokens: 2048,
                         };
                         match p.stream(req).await {
                             Ok(mut s) => {

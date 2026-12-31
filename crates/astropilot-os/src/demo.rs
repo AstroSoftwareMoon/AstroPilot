@@ -2,9 +2,9 @@
 //! `astropilot demo`, `--fake` and the tests. Typing changes the picture, so
 //! the screen-settle logic behaves as it does on a real screen.
 
-use astropilot_core::frame::demo_desktop;
+use astropilot_core::frame::{demo_desktop, demo_targets};
 use astropilot_core::grammar::Command;
-use astropilot_core::{Executor, Frame, Mode, Screen};
+use astropilot_core::{Element, Executor, Frame, Mode, Screen};
 use async_trait::async_trait;
 use std::sync::{Arc, Mutex};
 
@@ -32,6 +32,20 @@ impl Screen for DemoScreen {
     async fn capture(&self) -> anyhow::Result<Frame> {
         let typed = self.state.lock().unwrap().typed.clone();
         Frame::from_rgba(demo_desktop(self.width, self.height, &typed), self.width, self.height, (0, 0), self.width)
+    }
+    async fn elements(&self) -> Vec<Element> {
+        let ((fx, fy), (bx, by)) = demo_targets(self.width, self.height);
+        let typed = self.state.lock().unwrap().typed.clone();
+        let el = |id, role: &str, name: &str, x, w| Element {
+            id,
+            role: role.into(),
+            name: name.into(),
+            rect: (x - w / 2, 220, w, 36),
+            enabled: true,
+            ..Default::default()
+        };
+        debug_assert!(fy == by && (220..256).contains(&fy));
+        vec![Element { editable: true, value: Some(typed), ..el(1, "textfield", "Search", fx, 460) }, el(2, "button", "Search", bx, 150)]
     }
     fn front_app(&self) -> Option<String> {
         Some("Directory (demo)".into())

@@ -1,8 +1,8 @@
 //! Google Gemini `streamGenerateContent`, as SSE.
 
-use super::{http_error, sse, PlanRequest, Planner, TextStream};
+use super::sse::{self, Piece};
+use super::{http_error, PlanRequest, Planner, TextStream};
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde_json::{json, Value};
 
 pub struct Gemini {
@@ -35,7 +35,7 @@ impl Planner for Gemini {
         let body = json!({
             "system_instruction": {"parts": [{"text": req.system}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"maxOutputTokens": req.max_tokens, "temperature": req.temperature},
+            "generationConfig": {"maxOutputTokens": req.max_tokens},
         });
         let url = format!("{}/models/{}:streamGenerateContent?alt=sse", self.base, self.model);
         let resp = self
@@ -45,21 +45,36 @@ impl Planner for Gemini {
             .json(&body)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("Gemini unreachable: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("Gemini unreachable: {}", e.without_url()))?;
         if !resp.status().is_success() {
             return Err(http_error(resp, "Gemini", &[&self.key]).await);
         }
-        let s = sse::data_lines(resp.bytes_stream()).filter_map(|item| async move {
-            match item {
-                Err(e) => Some(Err(e)),
-                Ok(data) => {
-                    let v: Value = serde_json::from_str(&data).ok()?;
-                    let parts = v.pointer("/candidates/0/content/parts")?.as_array()?;
-                    let text: String = parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect();
-                    (!text.is_empty()).then_some(Ok(text))
-                }
-            }
-        });
-        Ok(s.boxed())
+        Ok(sse::text_stream(resp.bytes_stream(), parse))
+    }
+}
+
+fn parse(data: &str) -> Piece {
+    let Ok(v) = serde_json::from_str::<Value>(data) else { return Piece::Skip };
+    if let Some(r) = v.pointer("/promptFeedback/blockReason").and_then(Value::as_str) {
+        return Piece::Fail(format!("Gemini declined this request / Gemini rechazó la petición ({r})"));
+    }
+    // The last event can carry both text and the finish reason.
+    let text: String = v
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+        .map(|ps| {
+            ps.iter()
+                .filter(|p| p.get("thought") != Some(&Value::Bool(true)))
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    match v.pointer("/candidates/0/finishReason").and_then(Value::as_str) {
+        None if text.is_empty() => Piece::Skip,
+        None => Piece::Text(text),
+        Some("STOP") if text.is_empty() => Piece::End,
+        Some("STOP") => Piece::LastText(text),
+        Some("MAX_TOKENS") => Piece::CutOff,
+        Some(r) => Piece::Fail(format!("Gemini declined this request / Gemini rechazó la petición ({r})")),
     }
 }

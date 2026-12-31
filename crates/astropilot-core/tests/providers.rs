@@ -42,7 +42,7 @@ async fn serve(status: &'static str, body: String) -> (String, tokio::task::Join
 }
 
 fn req() -> PlanRequest {
-    PlanRequest { system: "sys".into(), user: "Task: x".into(), image_b64: Some("AAAA".into()), max_tokens: 64, temperature: 0.1 }
+    PlanRequest { system: "sys".into(), user: "Task: x".into(), image_b64: Some("AAAA".into()), max_tokens: 64 }
 }
 
 async fn collect(spec: &str, vendor: &str, base: String, key: &str) -> anyhow::Result<String> {
@@ -84,7 +84,8 @@ async fn anthropic_streams() {
 
 #[tokio::test]
 async fn gemini_streams() {
-    let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"scroll 1 2 0 120\"}]}}]}\n\n".to_string();
+    let body =
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"scroll 1 2 0 120\"}]},\"finishReason\":\"STOP\"}]}\n\n".to_string();
     let (base, h) = serve("200 OK", body).await;
     assert_eq!(collect("gemini:gemini-x", "gemini", base, "AIzaKEY").await.unwrap(), "scroll 1 2 0 120");
     let raw = h.await.unwrap();
@@ -99,4 +100,33 @@ async fn errors_are_scrubbed() {
     let e = collect("openai:gpt-x", "openai", base, "sk-proj-abcdefghijklmnopqrstuvwxyz").await.unwrap_err().to_string();
     assert!(e.contains("401"), "{e}");
     assert!(!e.contains("abcdefghijklmnop"), "{e}");
+}
+
+#[tokio::test]
+async fn cut_off_replies_are_noticed() {
+    // Token limit, and a connection that drops before the end marker.
+    for body in [
+        "data: {\"choices\":[{\"delta\":{\"content\":\"click 51\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"click 51\"}}]}\n\n",
+    ] {
+        let (base, _h) = serve("200 OK", body.to_string()).await;
+        let e = collect("openrouter:x/y", "openrouter", base, "k").await.unwrap_err();
+        assert!(e.is::<astropilot_core::providers::sse::CutOff>(), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn claude_requests_fit_current_models() {
+    let (base, h) = serve("200 OK", "data: {\"type\":\"message_stop\"}\n\n".to_string()).await;
+    collect("anthropic:claude-haiku-5-5", "anthropic", base, "k").await.unwrap();
+    let raw = h.await.unwrap();
+    assert!(!raw.contains("temperature"), "current Claude models answer 400 to a temperature");
+    assert!(raw.contains("\"effort\":\"low\""));
+    assert!(raw.contains("cache_control"));
+}
+
+#[tokio::test]
+async fn refusals_are_errors() {
+    let (base, _h) = serve("200 OK", "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n".to_string()).await;
+    assert!(collect("anthropic:claude-haiku-5-5", "anthropic", base, "k").await.unwrap_err().to_string().contains("declined"));
 }

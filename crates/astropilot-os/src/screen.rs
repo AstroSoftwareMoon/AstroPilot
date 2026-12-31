@@ -1,7 +1,8 @@
 //! Screen capture with xcap: macOS, Windows and Linux (X11; Wayland through
 //! the desktop portal where available).
 
-use astropilot_core::{Frame, Screen};
+use crate::controls::Controls;
+use astropilot_core::{Element, Frame, Screen};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -48,17 +49,49 @@ fn monitor(index: usize) -> anyhow::Result<xcap::Monitor> {
     Ok(all.swap_remove(i))
 }
 
+/// Size and top-left of a display in the units the pointer uses: points on
+/// macOS, physical pixels on Windows and X11 (where xcap divides them by the
+/// scale, which would send clicks to the wrong place on HiDPI screens).
+fn pointer_units(m: &xcap::Monitor, pixels: (u32, u32)) -> ((u32, u32), (i32, i32)) {
+    let at = (m.x().unwrap_or(0), m.y().unwrap_or(0));
+    if cfg!(target_os = "macos") {
+        return ((m.width().unwrap_or(pixels.0), m.height().unwrap_or(pixels.1)), at);
+    }
+    let k = if cfg!(target_os = "linux") { m.scale_factor().unwrap_or(1.0) as f64 } else { 1.0 };
+    (pixels, ((at.0 as f64 * k).round() as i32, (at.1 as f64 * k).round() as i32))
+}
+
+/// Call once at start: without it Windows hands a scaled, blurry coordinate
+/// system to the command line.
+pub fn use_real_pixels() {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+        }
+        const PER_MONITOR_AWARE_V2: isize = -4;
+        unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) };
+    }
+}
+
 /// The real screen.
 pub struct DesktopScreen {
     pub display: usize,
     pub max_width: u32,
     /// Latest pointer position from the watchdog (packed x<<32 | y), or i64::MIN.
     pointer: Arc<AtomicI64>,
+    controls: Arc<Controls>,
 }
 
 impl DesktopScreen {
     pub fn new(display: usize, max_width: u32) -> Self {
-        Self { display, max_width, pointer: Arc::new(AtomicI64::new(i64::MIN)) }
+        Self { display, max_width, pointer: Arc::new(AtomicI64::new(i64::MIN)), controls: Arc::new(Controls::new()) }
+    }
+
+    /// The accessibility tree this screen reads, for an executor to act on.
+    pub fn controls(&self) -> Arc<Controls> {
+        self.controls.clone()
     }
 
     /// Share the pointer cell with a [`crate::Watchdog`].
@@ -87,10 +120,14 @@ impl Screen for DesktopScreen {
                     "{e}. On macOS allow Screen Recording for AstroPilot; on Linux Wayland use an X11 session or the portal / En macOS permite Grabación de pantalla"
                 )
             })?;
-            let (pw, ph) = (m.width().unwrap_or(img.width()), m.height().unwrap_or(img.height()));
-            Frame::from_rgba(img, pw, ph, (m.x().unwrap_or(0), m.y().unwrap_or(0)), max_width)
+            let (size, origin) = pointer_units(&m, (img.width(), img.height()));
+            Frame::from_rgba(img, size.0, size.1, origin, max_width)
         })
         .await?
+    }
+
+    async fn elements(&self) -> Vec<Element> {
+        self.controls.look().await
     }
 
     fn front_app(&self) -> Option<String> {

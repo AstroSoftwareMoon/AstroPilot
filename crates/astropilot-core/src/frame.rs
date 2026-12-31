@@ -19,18 +19,13 @@ pub struct Frame {
     pub origin_x: i32,
     pub origin_y: i32,
     pub captured_at: SystemTime,
-    /// 64-bit difference hash, for change detection.
-    pub hash: u64,
+    /// Small grayscale thumbnail, for change detection.
+    pub thumb: Vec<u8>,
 }
 
 impl std::fmt::Debug for Frame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Frame")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("bytes", &self.jpeg.len())
-            .field("hash", &format_args!("{:016x}", self.hash))
-            .finish()
+        f.debug_struct("Frame").field("width", &self.width).field("height", &self.height).field("bytes", &self.jpeg.len()).finish()
     }
 }
 
@@ -49,7 +44,7 @@ impl Frame {
             dynimg
         };
         let (sw, sh) = scaled.dimensions();
-        let hash = dhash(&scaled);
+        let thumb = thumbnail(&scaled);
         let mut jpeg = Vec::new();
         let rgb = scaled.to_rgb8();
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut jpeg), 78);
@@ -63,7 +58,7 @@ impl Frame {
             origin_x: origin.0,
             origin_y: origin.1,
             captured_at: SystemTime::now(),
-            hash,
+            thumb,
         })
     }
 
@@ -85,14 +80,14 @@ impl Frame {
         (((x - self.origin_x) as f64 / self.scale_x).round() as i32, ((y - self.origin_y) as f64 / self.scale_y).round() as i32)
     }
 
-    /// Number of differing bits between two frames' hashes (0 = same picture).
-    pub fn distance(&self, other: &Frame) -> u32 {
-        (self.hash ^ other.hash).count_ones()
+    /// How many thumbnail cells differ visibly (0 = same picture).
+    pub fn distance(&self, other: &Frame) -> usize {
+        self.thumb.iter().zip(&other.thumb).filter(|(a, b)| a.abs_diff(**b) > CELL_STEP).count()
     }
 
-    /// The picture changed enough to matter.
+    /// The picture changed: a word typed in a field is enough.
     pub fn changed_from(&self, other: &Frame) -> bool {
-        self.width != other.width || self.distance(other) >= CHANGE_BITS
+        self.width != other.width || self.height != other.height || self.distance(other) >= CHANGE_CELLS
     }
 
     pub fn contains(&self, x: i32, y: i32) -> bool {
@@ -100,21 +95,15 @@ impl Frame {
     }
 }
 
-/// Bits of difference that count as a change.
-pub const CHANGE_BITS: u32 = 3;
+const THUMB_W: u32 = 160;
+const THUMB_H: u32 = 100;
+/// Brightness step (0-255) that counts as a different cell.
+const CELL_STEP: u8 = 5;
+/// Cells that must differ. A blinking text cursor touches fewer.
+const CHANGE_CELLS: usize = 3;
 
-/// Difference hash: 9×8 grayscale, one bit per horizontal gradient.
-pub fn dhash(img: &DynamicImage) -> u64 {
-    let small = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
-    let mut h = 0u64;
-    for y in 0..8 {
-        for x in 0..8 {
-            let a = small.get_pixel(x, y)[0];
-            let b = small.get_pixel(x + 1, y)[0];
-            h = (h << 1) | u64::from(a > b);
-        }
-    }
-    h
+fn thumbnail(img: &DynamicImage) -> Vec<u8> {
+    img.resize_exact(THUMB_W, THUMB_H, FilterType::Triangle).to_luma8().into_raw()
 }
 
 /// A synthetic desktop used by the demo and the tests: a window with a search
@@ -168,5 +157,8 @@ mod tests {
         assert_eq!(b.from_screen(200, 200), (100, 100));
         let c = Frame::from_rgba(demo_desktop(2560, 1600, ""), 1280, 800, (0, 0), 640).unwrap();
         assert!(!c.changed_from(&b));
+        // One short word typed in a field is a change.
+        let d = Frame::from_rgba(demo_desktop(2560, 1600, "Jev"), 1280, 800, (0, 0), 640).unwrap();
+        assert!(d.changed_from(&b), "{}", d.distance(&b));
     }
 }

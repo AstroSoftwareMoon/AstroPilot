@@ -81,6 +81,11 @@ pub struct GateContext<'a> {
     pub app: Option<&'a str>,
     /// The model announced the next action with `confirm "…"`.
     pub announced: Option<&'a str>,
+    /// Real names of the controls under the click, or of the element acted
+    /// on, from the accessibility tree. They outrank what the model claims.
+    pub real: &'a [String],
+    /// Text would go into a password field.
+    pub secure: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -121,6 +126,11 @@ static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static BACKS_OUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(cancel|cancelar|close|cerrar|back|volver|atras|no|not now|ahora no|don'?t (send|save|delete)|no (enviar|guardar|borrar)|keep|mantener|undo|deshacer)\b").unwrap()
+});
+
+/// Buttons that say yes to whatever is on screen: they carry the task's risk.
+static GENERIC_YES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(ok|okay|yes|si|aceptar|accept|confirm|confirmar|continue|continuar|proceed|next|siguiente|done|listo|finish|finalizar|apply|aplicar|allow|permitir)\b").unwrap()
 });
 
 static TERMINALS: &[&str] = &[
@@ -260,7 +270,7 @@ impl Gate {
 
         // 3. Hard deny.
         match cmd {
-            Command::Type { text } if HARD_DENY.is_match(text) => {
+            Command::Type { text } | Command::ElType { text, .. } if HARD_DENY.is_match(text) => {
                 return Verdict::Deny("destructive shell command / comando destructivo".into());
             }
             Command::Open { target } => {
@@ -295,7 +305,7 @@ impl Gate {
                 return Verdict::Confirm("runs or stops a command in the terminal / ejecuta o detiene un comando en la terminal".into());
             }
         }
-        if let Command::Type { text } = cmd {
+        if let Command::Type { text } | Command::ElType { text, .. } = cmd {
             if terminal && text.contains('\n') {
                 return Verdict::Confirm("runs a command in the terminal / ejecuta un comando en la terminal".into());
             }
@@ -337,17 +347,26 @@ impl Gate {
         }
         let task_risk = Self::risk_of(ctx.task);
         match cmd {
-            Command::Click { label, .. } => {
-                if let Some(l) = label {
-                    if Self::backs_out(l) {
-                        return Verdict::Allow;
-                    }
-                    if let Some(r) = Self::risk_of(l) {
+            Command::Click { .. } | Command::ElPress { .. } => {
+                // What is really there, or what the model says when the app
+                // does not tell. A claimed "Search" over a real "Send" asks.
+                let claimed = cmd.label().filter(|l| !l.trim().is_empty());
+                let names: Vec<&str> = if ctx.real.iter().any(|n| !n.trim().is_empty()) {
+                    ctx.real.iter().map(String::as_str).collect()
+                } else {
+                    claimed.into_iter().collect()
+                };
+                if names.iter().any(|n| Self::backs_out(n)) && !names.iter().any(|n| !Self::backs_out(n) && Self::risk_of(n).is_some()) {
+                    return Verdict::Allow;
+                }
+                if let Some(r) = names.iter().copied().chain(claimed.filter(|l| !Self::backs_out(l))).find_map(Self::risk_of) {
+                    return Verdict::Confirm(r.reason().into());
+                }
+                if let Some(r) = task_risk {
+                    // Floor: an unnamed click, or a plain "OK", during a risky task asks.
+                    if names.is_empty() || names.iter().any(|n| GENERIC_YES.is_match(&normalize(n))) {
                         return Verdict::Confirm(r.reason().into());
                     }
-                } else if let Some(r) = task_risk {
-                    // Floor: an unnamed click during a risky task asks.
-                    return Verdict::Confirm(r.reason().into());
                 }
             }
             Command::Press { keys } => {
@@ -370,8 +389,8 @@ impl Gate {
                     }
                 }
             }
-            Command::Type { text } => {
-                if looks_secret(text) {
+            Command::Type { text } | Command::ElType { text, .. } => {
+                if ctx.secure || looks_secret(text) {
                     return Verdict::Confirm(Risk::Credential.reason().into());
                 }
                 if let Some(Risk::Credential) = task_risk {
@@ -399,7 +418,7 @@ mod tests {
         gate().assess(&parse_line(line).unwrap().unwrap(), ctx)
     }
     fn drive<'a>(task: &'a str, app: Option<&'a str>) -> GateContext<'a> {
-        GateContext { mode: Mode::Drive, task, app, announced: None }
+        GateContext { mode: Mode::Drive, task, app, ..Default::default() }
     }
 
     #[test]
@@ -426,6 +445,29 @@ mod tests {
         assert!(matches!(v("click 1 2 \"Contraseña\"", &c), Verdict::Confirm(_)));
         assert_eq!(v("click 1 2 \"Cancelar\"", &c), Verdict::Allow);
         assert_eq!(v("click 1 2 \"Search\"", &c), Verdict::Allow);
+    }
+
+    #[test]
+    fn real_names_outrank_the_model() {
+        let send = ["Send".to_string()];
+        let cancel = ["Cancel".to_string()];
+        let c = GateContext { real: &send, ..drive("search for Jev", Some("Mail")) };
+        assert!(matches!(v("click 1 2 \"Search\"", &c), Verdict::Confirm(_)));
+        assert!(matches!(v("click 1 2 \"Cancel\"", &c), Verdict::Confirm(_)));
+        assert!(matches!(v("press #4", &c), Verdict::Confirm(_)));
+        let c = GateContext { real: &cancel, ..drive("delete the draft", Some("Mail")) };
+        assert_eq!(v("press #4", &c), Verdict::Allow);
+        // A plain OK carries the risk of the task.
+        let ok = ["Aceptar".to_string()];
+        let c = GateContext { real: &ok, ..drive("borra el borrador", Some("Mail")) };
+        assert!(matches!(v("press #4", &c), Verdict::Confirm(_)));
+        let c = GateContext { real: &ok, ..drive("open the settings", Some("Mail")) };
+        assert_eq!(v("press #4", &c), Verdict::Allow);
+        let c = GateContext { secure: true, ..drive("", Some("Safari")) };
+        assert!(matches!(v("type #2 \"hello\"", &c), Verdict::Confirm(_)));
+        assert!(matches!(v("type #2 \"rm -rf ~\"", &drive("", None)), Verdict::Deny(_)));
+        let guide = GateContext { mode: Mode::Guide, ..Default::default() };
+        assert!(matches!(v("press #1", &guide), Verdict::Deny(_)));
     }
 
     #[test]

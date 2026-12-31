@@ -10,13 +10,19 @@
 //! say "short reply"        done "summary"         note "remember this"
 //! point X Y ["label"]      circle X Y R           arrow X1 Y1 X2 Y2
 //! highlight X Y W H        clear
+//! press #N                 type #N "text"         focus #N
+//! press [button "Send"]    type [textfield "To"] "text"
 //! ```
+//!
+//! `#N` is a control in the element list the model was shown; `[role "name"]`
+//! is the same control by name, which is how history and routines keep it.
 //!
 //! Coordinates are screenshot pixels. The parser is lenient with what models
 //! actually write: bullets, numbering, backticks, code fences, `click(10, 20)`,
 //! commas between numbers and smart quotes are all accepted. A line that does
 //! not start with a known verb is prose and is ignored.
 
+use crate::elements::ElementRef;
 use crate::keys::{parse_chord, KeyError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -78,6 +84,9 @@ pub enum Command {
     Arrow { x1: i32, y1: i32, x2: i32, y2: i32 },
     Highlight { x: i32, y: i32, w: i32, h: i32 },
     Clear,
+    ElPress { el: ElementRef },
+    ElType { el: ElementRef, text: String },
+    ElFocus { el: ElementRef },
 }
 
 impl Command {
@@ -105,6 +114,9 @@ impl Command {
             Command::Arrow { .. } => "arrow",
             Command::Highlight { .. } => "highlight",
             Command::Clear => "clear",
+            Command::ElPress { .. } => "press",
+            Command::ElType { .. } => "type",
+            Command::ElFocus { .. } => "focus",
         }
     }
 
@@ -120,6 +132,9 @@ impl Command {
                 | Command::Hold { .. }
                 | Command::HoldMouse { .. }
                 | Command::Open { .. }
+                | Command::ElPress { .. }
+                | Command::ElType { .. }
+                | Command::ElFocus { .. }
         )
     }
 
@@ -138,6 +153,14 @@ impl Command {
             | Command::Circle { x, y, .. } => Some((x, y)),
             Command::Drag { x2, y2, .. } | Command::Arrow { x2, y2, .. } => Some((x2, y2)),
             Command::Highlight { x, y, w, h } => Some((x + w / 2, y + h / 2)),
+            _ => None,
+        }
+    }
+
+    /// The element the command acts on, for `press #N` and friends.
+    pub fn element(&self) -> Option<&ElementRef> {
+        match self {
+            Command::ElPress { el } | Command::ElType { el, .. } | Command::ElFocus { el } => Some(el),
             _ => None,
         }
     }
@@ -191,6 +214,9 @@ impl Command {
             Command::Arrow { x1, y1, x2, y2 } => format!("arrow {x1} {y1} {x2} {y2}"),
             Command::Highlight { x, y, w, h } => format!("highlight {x} {y} {w} {h}"),
             Command::Clear => "clear".into(),
+            Command::ElPress { el } => format!("press {}", el.to_text()),
+            Command::ElType { el, text } => format!("type {} {}", el.to_text(), quote(text)),
+            Command::ElFocus { el } => format!("focus {}", el.to_text()),
         }
     }
 
@@ -366,7 +392,24 @@ fn opt_label(toks: &[Tok]) -> Option<String> {
     })
 }
 
+/// `#12` or `[button "Send"]` at the start of the arguments, and how many
+/// tokens it took.
+fn element_ref(toks: &[Tok]) -> Option<(ElementRef, usize)> {
+    let Some(Tok::Word(w)) = toks.first() else { return None };
+    if let Some(n) = w.strip_prefix('#') {
+        return n.trim_end_matches(':').parse().ok().map(|n| (ElementRef::Id(n), 1));
+    }
+    let role = w.strip_prefix('[')?;
+    match (toks.get(1), toks.get(2)) {
+        (Some(Tok::Str(name)), Some(Tok::Word(close))) if close == "]" => {
+            Some((ElementRef::Named { role: role.to_lowercase(), name: name.clone() }, 3))
+        }
+        _ => None,
+    }
+}
+
 const VERBS: &[&str] = &[
+    "focus",
     "move",
     "click",
     "double",
@@ -419,7 +462,16 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, ParseError> {
         return Ok(None);
     }
     let rest = &toks[1..];
+    if let Some((el, used)) = element_ref(rest) {
+        match verb {
+            "press" | "click" => return Ok(Some(Command::ElPress { el })),
+            "focus" => return Ok(Some(Command::ElFocus { el })),
+            "type" => return Ok(Some(Command::ElType { el, text: string_arg(&rest[used..], verb, "#N \"text\"")? })),
+            _ => return Err(ParseError::Args { verb: verb.into(), need: "coordinates, not an element" }),
+        }
+    }
     let cmd = match verb {
+        "focus" => return Err(ParseError::Args { verb: verb.into(), need: "#N" }),
         "move" => Command::Move { x: int(rest.first(), verb, "X Y")?, y: int(rest.get(1), verb, "X Y")? },
         "click" | "double" | "rightclick" => {
             let x = int(rest.first(), verb, "X Y")?;
@@ -680,6 +732,20 @@ mod tests {
         let l = lp.finish();
         assert_eq!(l[0].result, Ok(Command::Type { text: "x".into() }));
         assert_eq!(lp.prose, vec!["Sure, here we go:"]);
+    }
+
+    #[test]
+    fn elements() {
+        assert_eq!(p("press #12"), Command::ElPress { el: ElementRef::Id(12) });
+        assert_eq!(p("click #12"), p("press #12"));
+        assert_eq!(p("type #3 \"hola\""), Command::ElType { el: ElementRef::Id(3), text: "hola".into() });
+        let named = "type [textfield \"To: \\\"all\\\"\"] \"hi\"";
+        assert_eq!(p(named).to_line(), named);
+        assert_eq!(p("press [button \"Send\"]").verb(), "press");
+        assert_eq!(p("focus #4").element(), Some(&ElementRef::Id(4)));
+        assert!(parse_line("focus").is_err());
+        assert!(parse_line("drag #4 #5").is_err());
+        assert_eq!(p("press ctrl+c").element(), None);
     }
 
     #[test]

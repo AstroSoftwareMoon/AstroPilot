@@ -1,8 +1,8 @@
 //! Anthropic Messages API, streamed.
 
-use super::{http_error, sse, PlanRequest, Planner, TextStream};
+use super::sse::{self, Piece};
+use super::{http_error, PlanRequest, Planner, TextStream};
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde_json::{json, Value};
 
 pub struct Anthropic {
@@ -15,6 +15,19 @@ pub struct Anthropic {
 impl Anthropic {
     pub fn new(client: reqwest::Client, base: String, model: String, key: String) -> Self {
         Self { client, base: base.trim_end_matches('/').to_string(), model, key }
+    }
+}
+
+impl Anthropic {
+    async fn send(&self, body: &Value) -> anyhow::Result<reqwest::Response> {
+        self.client
+            .post(format!("{}/messages", self.base))
+            .header("x-api-key", &self.key)
+            .header("anthropic-version", "2023-06-01")
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Anthropic unreachable: {}", e.without_url()))
     }
 }
 
@@ -33,42 +46,44 @@ impl Planner for Anthropic {
             content.push(json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img}}));
         }
         content.push(json!({"type": "text", "text": req.user}));
-        let body = json!({
+        // No temperature: current Claude models reject it. Thinking is on by
+        // default there; low effort keeps the first click fast.
+        let mut body = json!({
             "model": self.model,
             "max_tokens": req.max_tokens,
-            "temperature": req.temperature,
             "stream": true,
-            "system": req.system,
+            // The instructions repeat on every step: cache them.
+            "system": [{"type": "text", "text": req.system, "cache_control": {"type": "ephemeral"}}],
             "messages": [{"role": "user", "content": content}],
+            "output_config": {"effort": "low"},
         });
-        let resp = self
-            .client
-            .post(format!("{}/messages", self.base))
-            .header("x-api-key", &self.key)
-            .header("anthropic-version", "2023-06-01")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("Anthropic unreachable: {e}"))?;
+        let mut resp = self.send(&body).await?;
+        // Older models do not know `effort`.
+        if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+            body.as_object_mut().expect("object").remove("output_config");
+            resp = self.send(&body).await?;
+        }
         if !resp.status().is_success() {
             return Err(http_error(resp, "Anthropic", &[&self.key]).await);
         }
-        let s = sse::data_lines(resp.bytes_stream()).filter_map(|item| async move {
-            match item {
-                Err(e) => Some(Err(e)),
-                Ok(data) => {
-                    let v: Value = serde_json::from_str(&data).ok()?;
-                    match v.get("type").and_then(Value::as_str) {
-                        Some("content_block_delta") => v.pointer("/delta/text").and_then(Value::as_str).map(|t| Ok(t.to_string())),
-                        Some("error") => Some(Err(anyhow::anyhow!(
-                            "{}",
-                            v.pointer("/error/message").and_then(Value::as_str).unwrap_or("Anthropic error")
-                        ))),
-                        _ => None,
-                    }
-                }
-            }
-        });
-        Ok(s.boxed())
+        Ok(sse::text_stream(resp.bytes_stream(), parse))
+    }
+}
+
+fn parse(data: &str) -> Piece {
+    let Ok(v) = serde_json::from_str::<Value>(data) else { return Piece::Skip };
+    match v.get("type").and_then(Value::as_str) {
+        Some("content_block_delta") => match v.pointer("/delta/text").and_then(Value::as_str) {
+            Some(t) => Piece::Text(t.to_string()),
+            None => Piece::Skip, // thinking
+        },
+        Some("message_delta") => match v.pointer("/delta/stop_reason").and_then(Value::as_str) {
+            Some("max_tokens") => Piece::CutOff,
+            Some("refusal") => Piece::Fail("Claude declined this request / Claude rechazó la petición".into()),
+            _ => Piece::Skip,
+        },
+        Some("message_stop") => Piece::End,
+        Some("error") => Piece::Fail(v.pointer("/error/message").and_then(Value::as_str).unwrap_or("Anthropic error").to_string()),
+        _ => Piece::Skip,
     }
 }

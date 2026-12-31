@@ -10,8 +10,8 @@ use astropilot_core::instant::{match_instant, InstantContext};
 use astropilot_core::providers::{self, ProviderSpec, VENDORS};
 use astropilot_core::safety::Gate;
 use astropilot_core::update::{self, ReleaseInfo};
-use astropilot_core::{Brain, BrainSettings, Confirmer, Event, Executor, Mode, OutcomeKind, Platform, Screen};
-use astropilot_os::{DemoExecutor, DemoScreen, WatchEvent, Watchdog};
+use astropilot_core::{Brain, BrainSettings, Confirmer, Event, Executor, Mode, Platform, Screen};
+use astropilot_os::{DemoExecutor, DemoScreen, Recorder, WatchEvent, Watchdog, Window};
 use serde::Serialize;
 use state::{AppState, HistoryItem};
 use std::sync::atomic::Ordering;
@@ -41,8 +41,19 @@ impl Confirmer for AppConfirmer {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let st = self.app.state::<AppState>();
         st.confirms.lock().unwrap().insert(req.id, tx);
-        show_main(&self.app);
-        rx.await.unwrap_or(false)
+        // Reaching for the pill is an answer, not taking over; and the app
+        // you were in gets the focus back before the next keystroke.
+        let watching = st.watch_takeover(false);
+        let window = Window::in_front();
+        let yes = rx.await.unwrap_or(false);
+        if yes {
+            if let Some(w) = window.filter(|w| Window::in_front() != Some(*w)) {
+                w.focus();
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        st.watch_takeover(watching);
+        yes
     }
 }
 
@@ -119,13 +130,175 @@ fn get_state(st: State<'_, AppState>) -> Snapshot {
 fn save_settings(app: AppHandle, st: State<'_, AppState>, config: Config) -> CmdResult<()> {
     let old_hotkey = st.cfg.lock().unwrap().hotkey.clone();
     ProviderSpec::parse(&config.provider).map_err(err)?;
-    config.save().map_err(err)?;
-    let new_hotkey = config.hotkey.clone();
-    *st.cfg.lock().unwrap() = config;
-    if new_hotkey != old_hotkey {
-        register_hotkey(&app, &old_hotkey, &new_hotkey).map_err(err)?;
+    if config.hotkey != old_hotkey {
+        // A shortcut that cannot be registered must not be saved.
+        if let Err(e) = register_hotkey(&app, &old_hotkey, &config.hotkey) {
+            let _ = register_hotkey(&app, "", &old_hotkey);
+            return Err(err(e));
+        }
     }
+    config.save().map_err(err)?;
+    let mut creds = st.keys.lock().unwrap();
+    creds.base_urls.extend(config.base_urls.clone());
+    *st.cfg.lock().unwrap() = config;
     Ok(())
+}
+
+/// Who would get the screen (and the voice) and has not been agreed to yet.
+fn missing_consent(st: &AppState, voice: bool) -> Vec<String> {
+    let cfg = st.cfg.lock().unwrap();
+    let creds = st.keys.lock().unwrap();
+    let mut to = providers::recipients(&cfg.provider, &cfg.fallbacks, &creds);
+    if voice {
+        if let Ok(s) = astropilot_core::stt::SttSpec::parse(&cfg.stt, &creds) {
+            if !s.is_local() {
+                to.push(format!("{} (voice / voz)", s.vendor));
+            }
+        }
+    }
+    to.retain(|w| !cfg.consented.contains(w));
+    to
+}
+
+#[tauri::command]
+fn agree_to_share(st: State<'_, AppState>, to: Vec<String>) -> CmdResult<()> {
+    let mut cfg = st.cfg.lock().unwrap();
+    for w in to {
+        if !cfg.consented.contains(&w) {
+            cfg.consented.push(w);
+        }
+    }
+    cfg.save().map_err(err)
+}
+
+/// Start listening. Returns once the microphone is really open.
+async fn start_listening(app: &AppHandle) -> anyhow::Result<()> {
+    let st = app.state::<AppState>();
+    {
+        // Fail before recording, not after you have spoken.
+        let cfg = st.cfg.lock().unwrap();
+        let creds = st.keys.lock().unwrap();
+        let spec = astropilot_core::stt::SttSpec::parse(&cfg.stt, &creds)?;
+        if let Some(v) = &spec.key_vendor {
+            anyhow::ensure!(
+                creds.key(v).is_some(),
+                "voice needs a {v} key, or a local whisper server: see Models & keys / la voz necesita una clave de {v} o un servidor whisper local: mira Modelos y claves"
+            );
+        }
+    }
+    let missing = missing_consent(&st, true);
+    anyhow::ensure!(missing.is_empty(), "consent:{}", missing.join("|"));
+    let rec = tauri::async_runtime::spawn_blocking(Recorder::start).await??;
+    *st.recorder.lock().unwrap() = Some(rec);
+    let _ = app.emit("listening", true);
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(70)).await;
+            let Some(level) = app2.state::<AppState>().recorder.lock().unwrap().as_ref().map(Recorder::level) else { break };
+            let _ = app2.emit("mic-level", level);
+        }
+        let _ = app2.emit("listening", false);
+    });
+    Ok(())
+}
+
+/// Stop listening and return what was said (empty when nothing was).
+async fn stop_listening(app: &AppHandle) -> anyhow::Result<String> {
+    let st = app.state::<AppState>();
+    let Some(rec) = st.recorder.lock().unwrap().take() else { return Ok(String::new()) };
+    let clip = tauri::async_runtime::spawn_blocking(move || rec.finish()).await?;
+    if clip.seconds < 0.3 {
+        return Ok(String::new());
+    }
+    anyhow::ensure!(
+        clip.peak > 0.005,
+        "the microphone is silent: is it muted, or not allowed for AstroPilot? / el micrófono no capta nada: ¿está silenciado o sin permiso?"
+    );
+    let (spec, lang, creds) = {
+        let cfg = st.cfg.lock().unwrap();
+        let creds = st.keys.lock().unwrap().clone();
+        (astropilot_core::stt::SttSpec::parse(&cfg.stt, &creds)?, cfg.stt_language.clone(), creds)
+    };
+    astropilot_core::stt::transcribe(&spec, &creds, clip.wav, "audio/wav", Some(&lang)).await
+}
+
+#[tauri::command]
+async fn mic_start(app: AppHandle) -> CmdResult<()> {
+    start_listening(&app).await.map_err(err)
+}
+
+#[tauri::command]
+async fn mic_stop(app: AppHandle) -> CmdResult<String> {
+    stop_listening(&app).await.map_err(err)
+}
+
+#[tauri::command]
+fn open_main(app: AppHandle) {
+    hide_window(&app, "pill");
+    show_main(&app);
+}
+
+/// Hold the shortcut to talk, tap it to type.
+const TAP: Duration = Duration::from_millis(350);
+
+fn hotkey_down(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if st.current.lock().unwrap().is_some() {
+        return;
+    }
+    let mut at = st.hotkey_at.lock().unwrap();
+    if at.is_some() {
+        return; // key repeat
+    }
+    *at = Some(std::time::Instant::now());
+    drop(at);
+    st.remember_target();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(TAP).await;
+        let st = app.state::<AppState>();
+        if st.hotkey_at.lock().unwrap().is_none() {
+            return; // it was a tap
+        }
+        show_pill(&app);
+        if let Err(e) = start_listening(&app).await {
+            voice_failed(&app, &e.to_string());
+        } else if st.hotkey_at.lock().unwrap().is_none() {
+            finish_voice(&app).await; // released while the microphone was opening
+        }
+    });
+}
+
+fn hotkey_up(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let Some(at) = st.hotkey_at.lock().unwrap().take() else { return };
+    if at.elapsed() < TAP {
+        show_main(app);
+        return;
+    }
+    if st.recorder.lock().unwrap().is_some() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { finish_voice(&app).await });
+    }
+}
+
+async fn finish_voice(app: &AppHandle) {
+    match stop_listening(app).await {
+        Ok(text) if text.is_empty() => hide_window(app, "pill"),
+        Ok(text) => {
+            if let Err(e) = run_task(app.clone(), text).await {
+                voice_failed(app, &e);
+            }
+        }
+        Err(e) => voice_failed(app, &e.to_string()),
+    }
+}
+
+fn voice_failed(app: &AppHandle, why: &str) {
+    hide_window(app, "pill");
+    show_main(app);
+    let _ = app.emit("voice-failed", why);
 }
 
 #[tauri::command]
@@ -210,18 +383,6 @@ async fn check_update(app: AppHandle, force: bool) -> CmdResult<Option<ReleaseIn
 }
 
 #[tauri::command]
-async fn transcribe(st: State<'_, AppState>, audio_b64: String, mime: String) -> CmdResult<String> {
-    use base64::Engine;
-    let audio = base64::engine::general_purpose::STANDARD.decode(audio_b64).map_err(err)?;
-    let (spec, lang, creds) = {
-        let cfg = st.cfg.lock().unwrap();
-        let creds = st.keys.lock().unwrap().clone();
-        (astropilot_core::stt::SttSpec::parse(&cfg.stt, &creds).map_err(err)?, cfg.stt_language.clone(), creds)
-    };
-    astropilot_core::stt::transcribe(&spec, &creds, audio, &mime, Some(&lang)).await.map_err(err)
-}
-
-#[tauri::command]
 async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
     let st = app.state::<AppState>();
     if let Some(c) = st.current.lock().unwrap().take() {
@@ -235,6 +396,10 @@ async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
     // The demo acts on a simulated desktop, so Drive is harmless there.
     if mode == Mode::Drive && !cfg.allow_drive && !demo {
         return Err("Drive mode is not allowed yet: turn it on in Settings › Safety / El modo Conducir no está permitido: actívalo en Ajustes › Seguridad".into());
+    }
+    let missing = missing_consent(&st, false);
+    if !missing.is_empty() {
+        return Err(format!("consent:{}", missing.join("|")));
     }
     let (screen, exec): (Arc<dyn Screen>, Arc<dyn Executor>) = if demo {
         let s = Arc::new(Mutex::new(Default::default()));
@@ -271,9 +436,24 @@ async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
     let cancel = CancellationToken::new();
     *st.current.lock().unwrap() = Some(cancel.clone());
     if let Some(w) = &*st.watchdog.lock().unwrap() {
-        w.takeover.store(matches!(mode, Mode::Drive | Mode::DryRun) && !demo, Ordering::Relaxed);
+        w.takeover.store(false, Ordering::Relaxed);
     }
     show_overlay(&app);
+    if !demo {
+        // Out of the way: the task is about your app, not about this window.
+        hide_window(&app, "main");
+        show_pill(&app);
+        st.focus_target();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Again, now that it is really on screen: the first time, Linux
+        // forgets the click-through while the window is being mapped and the
+        // companion would swallow AstroPilot's own clicks.
+        if let Some(o) = app.get_webview_window("overlay") {
+            let _ = o.set_ignore_cursor_events(true);
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        st.watch_takeover(mode == Mode::Drive);
+    }
 
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -301,19 +481,25 @@ async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
             let _ = state::save_history(&h);
         }
         let _ = app2.emit("history-changed", ());
-        if out.kind != OutcomeKind::Planned || mode != Mode::Guide {
-            tokio::time::sleep(Duration::from_millis(1800)).await;
-        } else {
-            tokio::time::sleep(Duration::from_secs(8)).await;
+        if !demo && mode == Mode::DryRun {
+            // The plan is the result: show it.
+            hide_window(&app2, "pill");
+            show_main(&app2);
         }
-        if app2.state::<AppState>().current.lock().unwrap().is_none() {
-            hide_overlay(&app2);
+        // Drawings and the summary stay long enough to be read.
+        let read = if mode == Mode::Guide { 12_000 } else { 5_000 };
+        tokio::time::sleep(Duration::from_millis(read)).await;
+        let st = app2.state::<AppState>();
+        if st.current.lock().unwrap().is_none() && st.recorder.lock().unwrap().is_none() && st.hotkey_at.lock().unwrap().is_none() {
+            hide_window(&app2, "overlay");
+            hide_window(&app2, "pill");
         }
     });
     Ok(())
 }
 
 fn show_main(app: &AppHandle) {
+    app.state::<AppState>().remember_target();
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -321,28 +507,58 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-fn overlay(app: &AppHandle) -> Option<WebviewWindow> {
-    app.get_webview_window("overlay")
+fn hide_window(app: &AppHandle, label: &str) {
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = w.hide();
+    }
 }
 
+/// The display being worked on, primary first like the screen capture.
+fn monitor(app: &AppHandle, w: &WebviewWindow) -> Option<tauri::Monitor> {
+    let index = app.state::<AppState>().cfg.lock().unwrap().display;
+    let primary = w.primary_monitor().ok().flatten();
+    if index == 0 {
+        return primary;
+    }
+    let others = w.available_monitors().ok()?.into_iter().filter(|m| Some(m.position()) != primary.as_ref().map(|p| p.position()));
+    others.into_iter().nth(index - 1).or(primary)
+}
+
+/// The companion covers the whole display and lets every click through.
 fn show_overlay(app: &AppHandle) {
-    if let Some(o) = overlay(app) {
-        if let Ok(Some(m)) = o.primary_monitor() {
-            let sf = m.scale_factor();
-            let size = m.size().to_logical::<f64>(sf);
-            let pos = m.position().to_logical::<f64>(sf);
-            let _ = o.set_position(tauri::LogicalPosition::new(pos.x, pos.y));
-            let _ = o.set_size(tauri::LogicalSize::new(size.width, size.height));
-        }
-        let _ = o.set_ignore_cursor_events(true);
-        let _ = o.show();
+    let Some(o) = app.get_webview_window("overlay") else { return };
+    if let Some(m) = monitor(app, &o) {
+        let _ = o.set_position(*m.position());
+        let _ = o.set_size(*m.size());
+        // Positions of commands come in the pointer's units: points on
+        // macOS, physical pixels elsewhere.
+        let sf = m.scale_factor();
+        let mac = cfg!(target_os = "macos");
+        let unit = if mac { sf } else { 1.0 };
+        let _ = app.emit(
+            "overlay-place",
+            serde_json::json!({ "x": m.position().x as f64 / unit, "y": m.position().y as f64 / unit, "scale": if mac { 1.0 } else { sf } }),
+        );
     }
+    // Show first: on Linux a window that was never shown cannot be made
+    // click-through, and trying breaks every later window request.
+    let _ = o.show();
+    let _ = o.set_ignore_cursor_events(true);
 }
 
-fn hide_overlay(app: &AppHandle) {
-    if let Some(o) = overlay(app) {
-        let _ = o.hide();
+/// The pill: what is happening, Stop, and the yes/no questions. It never
+/// takes the focus from the app you are in.
+fn show_pill(app: &AppHandle) {
+    let Some(p) = app.get_webview_window("pill") else { return };
+    if let Some(m) = monitor(app, &p) {
+        let k = m.scale_factor();
+        // Keep in step with the size in tauri.conf.json.
+        let (w, h, margin) = ((520.0 * k) as i32, (108.0 * k) as i32, (56.0 * k) as i32);
+        let x = m.position().x + (m.size().width as i32 - w) / 2;
+        let y = m.position().y + m.size().height as i32 - h - margin;
+        let _ = p.set_position(tauri::PhysicalPosition::new(x, y));
     }
+    let _ = p.show();
 }
 
 fn register_hotkey(app: &AppHandle, old: &str, new: &str) -> anyhow::Result<()> {
@@ -420,7 +636,7 @@ fn on_watch(app: &AppHandle, ev: WatchEvent) {
 
 pub fn run() {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ASTROPILOT_LOG").unwrap_or_else(|_| "warn".into()))
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ASTROPILOT_LOG").unwrap_or_else(|_| "warn,enigo=error".into()))
         .try_init();
     let cfg = Config::load();
     let hotkey = cfg.hotkey.clone();
@@ -432,13 +648,8 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| match event.state() {
-                    ShortcutState::Pressed => {
-                        show_main(app);
-                        let _ = app.emit("ptt", "down");
-                    }
-                    ShortcutState::Released => {
-                        let _ = app.emit("ptt", "up");
-                    }
+                    ShortcutState::Pressed => hotkey_down(app),
+                    ShortcutState::Released => hotkey_up(app),
                 })
                 .build(),
         )
@@ -551,7 +762,10 @@ pub fn run() {
             clear_history,
             skip_version,
             check_update,
-            transcribe,
+            agree_to_share,
+            mic_start,
+            mic_stop,
+            open_main,
             run_task
         ])
         .run(tauri::generate_context!())

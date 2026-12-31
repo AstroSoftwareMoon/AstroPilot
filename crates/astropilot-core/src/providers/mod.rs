@@ -35,7 +35,6 @@ pub struct PlanRequest {
     /// JPEG frame, base64.
     pub image_b64: Option<String>,
     pub max_tokens: u32,
-    pub temperature: f32,
 }
 
 pub type TextStream = BoxStream<'static, anyhow::Result<String>>;
@@ -286,10 +285,34 @@ impl Credentials {
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(180))
+        .read_timeout(Duration::from_secs(90))
         .user_agent(concat!("AstroPilot/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
+}
+
+fn is_loopback(url: &str) -> bool {
+    let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or_default();
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|h| host == *h || host.starts_with(&format!("{h}:")))
+}
+
+/// Everyone outside this computer who can receive the screen during a task:
+/// the planner and its fallbacks. Empty when all of them run here.
+pub fn recipients(main: &str, fallbacks: &[String], creds: &Credentials) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in std::iter::once(main).chain(fallbacks.iter().map(String::as_str)) {
+        let Ok(spec) = ProviderSpec::parse(s) else { continue };
+        let v = spec.vendor();
+        let base = creds.base_url(v);
+        if v.wire == Wire::Demo || is_loopback(&base) {
+            continue;
+        }
+        let who = if base == v.base_url { v.label.to_string() } else { format!("{} ({base})", v.label) };
+        if !out.contains(&who) {
+            out.push(who);
+        }
+    }
+    out
 }
 
 /// Build a planner for a spec.
@@ -326,7 +349,9 @@ impl Planner for Fallback {
         self.planners.iter().map(|p| p.name()).collect::<Vec<_>>().join(" → ")
     }
     fn destination(&self) -> String {
-        self.planners.first().map(|p| p.destination()).unwrap_or_default()
+        let mut all: Vec<String> = self.planners.iter().map(|p| p.destination()).collect();
+        all.dedup();
+        all.join(" + ")
     }
     async fn stream(&self, req: PlanRequest) -> anyhow::Result<TextStream> {
         let mut errors = Vec::new();
@@ -387,6 +412,17 @@ mod tests {
         assert_eq!(ProviderSpec::parse("ollama").unwrap().model, "qwen2.5vl:7b");
         assert_eq!(ProviderSpec::parse("claude:claude-opus-5-5").unwrap().vendor, "anthropic");
         assert!(ProviderSpec::parse("nope:x").is_err());
+    }
+
+    #[test]
+    fn who_gets_the_screen() {
+        let mut c = Credentials::default();
+        assert!(recipients("ollama", &["demo".into()], &c).is_empty());
+        assert_eq!(recipients("ollama", &["openai:x".into(), "openai:y".into(), "gemini".into()], &c), vec!["OpenAI", "Google Gemini"]);
+        // A "local" vendor pointed at another machine is not local.
+        c.base_urls.insert("ollama".into(), "https://gpu.example.com/v1".into());
+        assert_eq!(recipients("ollama", &[], &c).len(), 1);
+        assert!(!is_loopback("http://127.0.0.1.example.com/v1"));
     }
 
     #[test]

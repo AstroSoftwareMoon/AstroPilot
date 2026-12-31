@@ -1,0 +1,44 @@
+"""A stand-in for a hosted model: an OpenAI-compatible server that decides only
+from what AstroPilot sends it, and keeps every request for the checks."""
+import json, re, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT, LOG = int(sys.argv[1]), sys.argv[2]
+
+
+def plan(text):
+    task = re.search(r"^Task: (.*)$", text, re.M).group(1)
+    controls = {(m[2], m[3]): (m[1], int(m[4]), int(m[5])) for m in re.finditer(r'^#(\d+) (\w+) "([^"]*)" @(-?\d+),(-?\d+)', text, re.M)}
+    if "waiting" in task:
+        return "wait 9000\n"
+    if "→ ok" in text:
+        return 'done "Found her."\n'
+    name, button, send = controls[("textfield", "Name")], controls[("button", "Search")], controls[("button", "Send")]
+    if "by number" in task:
+        return f'type #{name[0]} "Ada"\npress #{button[0]}\n'
+    if "by pixel" in task:
+        return f'click {name[1]} {name[2]} "Name"\ntype "Ada"\nclick {button[1]} {button[2]} "Search"\n'
+    if "mislabel" in task:
+        return f'click {send[1]} {send[2]} "Search"\n'
+    return 'done "?"\n'
+
+
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["content-length"]))
+        with open(LOG, "ab") as f:
+            f.write(body + b"\n")
+        text = json.loads(body)["messages"][1]["content"][0]["text"]
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        reply = plan(text)
+        for i in range(0, len(reply), 9):
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": reply[i : i + 9]}}]}).encode() + b"\n\n")
+        self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+
+    def log_message(self, *_):
+        pass
+
+
+ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

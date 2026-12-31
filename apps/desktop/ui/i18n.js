@@ -6,7 +6,7 @@ const D = {
     hello: "What should I do?", hello_sub: "Talk or type. AstroPilot sees your screen and clicks for you.",
     ask_ph: "Search for Jev in the directory…", run: "Run", stop: "Stop",
     mode_dry: "Dry-run", mode_bg: "Background", mode_drive: "Drive", mode_guide: "Guide",
-    mode_dry_d: "Shows what it would do. Posts nothing.", mode_bg_d: "Acts, then puts your pointer back.", mode_drive_d: "Your real mouse and keyboard. Move to take over.", mode_guide_d: "Explains and points. Never clicks.",
+    mode_dry_d: "Shows what it would do. Posts nothing.", mode_bg_d: "Presses controls directly. Your pointer stays put.", mode_drive_d: "Your real mouse and keyboard. Move to take over.", mode_guide_d: "Explains and points. Never clicks.",
     instant: "Instant · no model", hold: "hold", to_talk: "to talk", esc_twice: "Esc twice stops everything",
     st_model: "Model", st_mode: "Mode", st_safety: "Safety gate", st_tasks: "Tasks done",
     st_safety_v: "On", st_safety_s: "asks before send · delete · pay", st_safety_off: "quit and close still ask",
@@ -45,13 +45,17 @@ const D = {
     ob_try: "See it work first", ob_try_p: "Runs \"search for Jev\" on a simulated desktop with the offline Demo model. Nothing is captured, nothing leaves this computer.",
     ob_try_btn: "Run the demo",
     ob_model: "Pick a model", ob_model_p: "Paste a key for a hosted model, use one on this computer (Ollama, LM Studio), or keep the Demo for now.",
-    ob_privacy: "What leaves your computer", ob_privacy_p: "While a task runs, AstroPilot sends a screenshot and the text of your request to {dest}. Nothing else, and no telemetry.",
+    ob_privacy: "What leaves your computer", ob_privacy_p: "While a task runs, AstroPilot sends a screenshot, the names and contents of the controls in front (never password fields) and your request to {dest}. Nothing else, and no telemetry.",
     ob_privacy_local: "Your model runs on this computer: nothing leaves it.",
     ob_safety: "You stay in control", ob_safety_p: "Esc twice stops everything. Sending, deleting, paying and passwords ask first — and no answer means no. Password managers are never touched.",
     next: "Next", back: "Back", start: "Start", skip: "Skip",
     err_no_mic: "Microphone not available", heard: "Heard",
     watch_stop: "Stopped: Esc pressed twice", watch_take: "You took over",
     o_done: "Done", o_planned: "Planned", o_stopped: "Stopped", o_declined: "Declined", o_refused: "Refused", o_step_limit: "Step limit", o_failed: "Failed",
+    open: "Open", listening: "Listening…", release: "Let go of the keys when you are done", understanding: "Understanding…",
+    share_title: "Before we start", share_lead: "While a task runs, AstroPilot sends this to {to}, and nothing else:",
+    share_1: "a screenshot of the display you work on", share_2: "the names and contents of the controls in the window in front — never password fields", share_3: "your request, and your voice while you hold the shortcut (only to the speech service)",
+    share_4: "You are asked once per provider. With a model on this computer, nothing leaves it.", agree: "Agree and continue", tap_to_type: "tap to type",
   },
   es: {
     nav_pilot: "Piloto", nav_history: "Historial", nav_routines: "Rutinas", nav_models: "Modelos y claves", nav_settings: "Ajustes", nav_about: "Acerca de",
@@ -59,7 +63,7 @@ const D = {
     hello: "¿Qué hago?", hello_sub: "Habla o escribe. AstroPilot ve tu pantalla y hace clic por ti.",
     ask_ph: "Busca a Jev en el directorio…", run: "Ejecutar", stop: "Parar",
     mode_dry: "Simulación", mode_bg: "Segundo plano", mode_drive: "Conducir", mode_guide: "Guía",
-    mode_dry_d: "Muestra lo que haría. No envía nada.", mode_bg_d: "Actúa y devuelve tu puntero a su sitio.", mode_drive_d: "Tu ratón y teclado reales. Muévete para tomar el control.", mode_guide_d: "Explica y señala. Nunca hace clic.",
+    mode_dry_d: "Muestra lo que haría. No envía nada.", mode_bg_d: "Pulsa los controles directamente. Tu puntero no se mueve.", mode_drive_d: "Tu ratón y teclado reales. Muévete para tomar el control.", mode_guide_d: "Explica y señala. Nunca hace clic.",
     instant: "Instantáneo · sin modelo", hold: "mantén", to_talk: "para hablar", esc_twice: "Esc dos veces lo detiene todo",
     st_model: "Modelo", st_mode: "Modo", st_safety: "Puerta de seguridad", st_tasks: "Tareas hechas",
     st_safety_v: "Activa", st_safety_s: "pregunta antes de enviar · borrar · pagar", st_safety_off: "salir y cerrar siguen preguntando",
@@ -98,15 +102,23 @@ const D = {
     ob_try: "Míralo funcionar primero", ob_try_p: "Ejecuta \"busca Jev\" en un escritorio simulado con el modelo Demo sin conexión. No se captura nada y nada sale de este equipo.",
     ob_try_btn: "Ejecutar la demo",
     ob_model: "Elige un modelo", ob_model_p: "Pega la clave de un modelo en la nube, usa uno en este equipo (Ollama, LM Studio) o sigue con la Demo por ahora.",
-    ob_privacy: "Qué sale de tu equipo", ob_privacy_p: "Mientras dura una tarea, AstroPilot envía una captura y el texto de tu petición a {dest}. Nada más, y sin telemetría.",
+    ob_privacy: "Qué sale de tu equipo", ob_privacy_p: "Mientras dura una tarea, AstroPilot envía una captura, los nombres y contenidos de los controles activos (nunca los de contraseña) y tu petición a {dest}. Nada más, y sin telemetría.",
     ob_privacy_local: "Tu modelo funciona en este equipo: no sale nada.",
     ob_safety: "Tú tienes el control", ob_safety_p: "Esc dos veces lo detiene todo. Enviar, borrar, pagar y contraseñas preguntan antes — y sin respuesta es que no. Los gestores de contraseñas nunca se tocan.",
     next: "Siguiente", back: "Atrás", start: "Empezar", skip: "Saltar",
     err_no_mic: "Micrófono no disponible", heard: "Entendido",
     watch_stop: "Detenido: Esc pulsado dos veces", watch_take: "Has tomado el control",
     o_done: "Hecho", o_planned: "Planificado", o_stopped: "Detenido", o_declined: "Rechazado por ti", o_refused: "Bloqueado", o_step_limit: "Límite", o_failed: "Falló",
+    open: "Abrir", listening: "Escuchando…", release: "Suelta las teclas cuando termines", understanding: "Entendiendo…",
+    share_title: "Antes de empezar", share_lead: "Mientras dura una tarea, AstroPilot envía esto a {to}, y nada más:",
+    share_1: "una captura de la pantalla en la que trabajas", share_2: "los nombres y contenidos de los controles de la ventana activa — nunca los campos de contraseña", share_3: "tu petición, y tu voz mientras mantienes el atajo (solo al servicio de voz)",
+    share_4: "Se pregunta una vez por proveedor. Con un modelo en este equipo, no sale nada.", agree: "Aceptar y continuar", tap_to_type: "toca para escribir",
   },
 };
+
+// Messages from the Rust core come as "English / Español": show one.
+export const loc = (s) => { s = String(s ?? ""); const i = s.indexOf(" / "); return i < 0 ? s : getLang() === "es" ? s.slice(i + 3) : s.slice(0, i); };
+export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 let lang = "en";
 export function setLang(l) { lang = D[l] ? l : "en"; document.documentElement.lang = lang; }

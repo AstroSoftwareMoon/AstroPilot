@@ -1,8 +1,11 @@
 //! Real input with enigo, on a dedicated thread (some platforms need input
 //! objects to stay on one thread).
 
+use crate::controls::Controls;
+use astropilot_core::brain::ElementAction;
 use astropilot_core::grammar::{Command, MouseButton};
-use astropilot_core::{Executor, Frame, Mode};
+use astropilot_core::instant::normalize;
+use astropilot_core::{Element, Executor, Frame, Mode};
 use async_trait::async_trait;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use std::collections::HashSet;
@@ -24,6 +27,7 @@ pub struct DesktopExecutor {
     /// Milliseconds since the epoch of the last input we posted; the watchdog
     /// ignores input around this time so it does not stop itself.
     pub last_input: Arc<AtomicU64>,
+    controls: Option<Arc<Controls>>,
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -86,12 +90,27 @@ impl DesktopExecutor {
             }
         })?;
         ready_rx.recv().map_err(|_| anyhow::anyhow!("input thread failed to start"))??;
-        Ok(Self { tx, last_input })
+        Ok(Self { tx, last_input, controls: None })
+    }
+}
+
+impl DesktopExecutor {
+    /// Act on controls without the pointer, through the same tree the screen reads.
+    pub fn with_controls(mut self, controls: Arc<Controls>) -> Self {
+        self.controls = Some(controls);
+        self
     }
 }
 
 #[async_trait]
 impl Executor for DesktopExecutor {
+    async fn act_on(&self, el: &Element, action: &ElementAction) -> anyhow::Result<bool> {
+        match &self.controls {
+            Some(c) => c.act(el, action).await,
+            None => Ok(false),
+        }
+    }
+
     async fn execute(&self, cmd: &Command, frame: &Frame, mode: Mode) -> anyhow::Result<()> {
         if !mode.acts() {
             return Ok(());
@@ -328,30 +347,147 @@ fn open_app(name: &str, mode: Mode) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Start-menu shortcuts by name. Nothing goes through a shell, so a name like
+/// `x & del …` is only a name that matches nothing.
 #[cfg(target_os = "windows")]
 fn open_app(name: &str, _mode: Mode) -> anyhow::Result<()> {
-    std::process::Command::new("cmd").args(["/C", "start", "", name]).spawn()?;
+    let roots = ["ProgramData", "APPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|d| std::path::PathBuf::from(d).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    let mut found = Vec::new();
+    for r in roots {
+        walk(&r, 4, &mut |p| {
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")) {
+                if let Some(stem) = p.file_stem() {
+                    found.push((stem.to_string_lossy().to_string(), p.to_path_buf()));
+                }
+            }
+        });
+    }
+    if let Some(p) = best_match(&found, name) {
+        return open::that_detached(p).map_err(|e| anyhow::anyhow!("cannot open {name}: {e}"));
+    }
+    // Built-in tools that have no shortcut of their own.
+    let exe = match normalize(name).as_str() {
+        "notepad" | "bloc de notas" => "notepad.exe",
+        "calculator" | "calculadora" => "calc.exe",
+        "paint" => "mspaint.exe",
+        "explorer" | "file explorer" | "explorador" | "explorador de archivos" => "explorer.exe",
+        "task manager" | "administrador de tareas" => "taskmgr.exe",
+        "settings" | "configuracion" | "ajustes" => return open::that_detached("ms-settings:").map_err(Into::into),
+        "edge" | "microsoft edge" => return open::that_detached("microsoft-edge:").map_err(Into::into),
+        _ => anyhow::bail!("no app called {name} / no hay ninguna app llamada {name}"),
+    };
+    std::process::Command::new(exe).spawn()?;
     Ok(())
 }
 
+/// Installed applications by their visible name in any language (`.desktop`
+/// files). A bare program name is never run: `open "reboot"` finds no app.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn open_app(name: &str, _mode: Mode) -> anyhow::Result<()> {
-    let id = name.to_lowercase().replace(' ', "-");
-    // A desktop entry first (gtk-launch firefox), then the binary itself.
-    if std::process::Command::new("gtk-launch")
-        .arg(&id)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-    {
+    use std::path::PathBuf;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let data = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let mut roots = vec![
+        PathBuf::from(&home).join(".local/share"),
+        PathBuf::from("/var/lib/flatpak/exports/share"),
+        PathBuf::from("/var/lib/snapd/desktop"),
+    ];
+    roots.extend(data.split(':').map(PathBuf::from));
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for r in roots {
+        walk(&r.join("applications"), 2, &mut |p| {
+            if p.extension().is_none_or(|e| e != "desktop") {
+                return;
+            }
+            let Ok(text) = std::fs::read_to_string(p) else { return };
+            let entry = text.split("\n[").next().unwrap_or_default();
+            if entry.lines().any(|l| l.trim() == "NoDisplay=true" || l.trim() == "Hidden=true") {
+                return;
+            }
+            for l in entry.lines() {
+                if let Some((k, v)) = l.split_once('=') {
+                    if k == "Name" || k.starts_with("Name[") || k == "GenericName" {
+                        found.push((v.trim().to_string(), p.to_path_buf()));
+                    }
+                }
+            }
+            if let Some(stem) = p.file_stem() {
+                found.push((stem.to_string_lossy().to_string(), p.to_path_buf()));
+            }
+        });
+    }
+    let p = best_match(&found, name).ok_or_else(|| anyhow::anyhow!("no app called {name} / no hay ninguna app llamada {name}"))?;
+    let id = p.file_name().unwrap_or_default();
+    let ok =
+        std::process::Command::new("gtk-launch").arg(id).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    if ok.map(|s| s.success()).unwrap_or(false) {
         return Ok(());
     }
-    std::process::Command::new(&id)
+    let st = std::process::Command::new("gio")
+        .arg("launch")
+        .arg(&p)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| anyhow::anyhow!("no app called {name} / no hay ninguna app llamada {name}"))
+        .status()?;
+    anyhow::ensure!(st.success(), "could not start {name} / no se pudo abrir {name}");
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn walk(dir: &std::path::Path, depth: u8, f: &mut dyn FnMut(&std::path::Path)) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if depth > 0 {
+                walk(&p, depth - 1, f);
+            }
+        } else {
+            f(&p);
+        }
+    }
+}
+
+/// Exact name first, then the shortest name that starts with it or contains
+/// it as whole words ("chrome" → "Google Chrome").
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn best_match(found: &[(String, std::path::PathBuf)], name: &str) -> Option<std::path::PathBuf> {
+    let want = normalize(name);
+    if want.len() < 2 {
+        return None;
+    }
+    let rank = |n: &str| {
+        let n = normalize(n);
+        if n == want {
+            Some(0)
+        } else if n.starts_with(&format!("{want} ")) {
+            Some(1)
+        } else if n.ends_with(&format!(" {want}")) || n.contains(&format!(" {want} ")) {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    found.iter().filter_map(|(n, p)| rank(n).map(|r| ((r, n.len()), p))).min_by_key(|(r, _)| *r).map(|(_, p)| p.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_by_name() {
+        let f: Vec<(String, std::path::PathBuf)> = ["Google Chrome", "Files", "Files Backup", "Calculadora", "Visual Studio Code"]
+            .iter()
+            .map(|n| (n.to_string(), n.into()))
+            .collect();
+        let m = |n: &str| best_match(&f, n).map(|p| p.display().to_string());
+        assert_eq!(m("chrome").as_deref(), Some("Google Chrome"));
+        assert_eq!(m("files").as_deref(), Some("Files"));
+        assert_eq!(m("CALCULADORA").as_deref(), Some("Calculadora"));
+        assert_eq!(m("reboot"), None);
+        assert_eq!(m("files & del *"), None);
+    }
 }

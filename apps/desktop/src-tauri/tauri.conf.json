@@ -37,11 +37,31 @@
         "skipTaskbar": true,
         "focus": false,
         "shadow": false,
-        "resizable": false
+        "resizable": false,
+        "focusable": false,
+        "contentProtected": true
+      },
+      {
+        "label": "pill",
+        "title": "AstroPilot pill",
+        "url": "pill.html",
+        "width": 520,
+        "height": 108,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false,
+        "shadow": false,
+        "resizable": false,
+        "contentProtected": true,
+        "visibleOnAllWorkspaces": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     }
   },
   "bundle": {
@@ -61,15 +81,31 @@
       "icons/icon.ico"
     ],
     "linux": {
-      "deb": { "section": "utils" },
-      "rpm": { "release": "1" }
+      "deb": {
+        "section": "utils"
+      },
+      "rpm": {
+        "release": "1"
+      }
     },
     "windows": {
-      "nsis": { "installMode": "currentUser", "languages": ["English", "Spanish"] },
-      "wix": { "language": ["en-US", "es-ES"] }
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "English",
+          "Spanish"
+        ]
+      },
+      "wix": {
+        "language": [
+          "en-US",
+          "es-ES"
+        ]
+      }
     },
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "entitlements": "Entitlements.plist"
     }
   }
 }

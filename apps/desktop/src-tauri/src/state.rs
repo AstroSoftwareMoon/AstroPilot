@@ -5,7 +5,7 @@ use astropilot_core::providers::Credentials;
 use astropilot_core::routines::RoutineBook;
 use astropilot_core::update::ReleaseInfo;
 use astropilot_core::{Executor, Mode, OutcomeKind, Screen};
-use astropilot_os::{DesktopExecutor, DesktopScreen, Watchdog};
+use astropilot_os::{DesktopExecutor, DesktopScreen, Recorder, Watchdog, Window};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
@@ -95,6 +95,10 @@ pub struct AppState {
     executor: Mutex<Option<Arc<DesktopExecutor>>>,
     pub last_input: Arc<AtomicU64>,
     pub watchdog: Mutex<Option<Watchdog>>,
+    /// The window you were in before AstroPilot came to the front.
+    target: Mutex<Option<Window>>,
+    pub recorder: Mutex<Option<Recorder>>,
+    pub hotkey_at: Mutex<Option<std::time::Instant>>,
     pub tray_update_item: Mutex<Option<MenuItem<Wry>>>,
 }
 
@@ -116,9 +120,32 @@ impl AppState {
             executor: Mutex::new(None),
             last_input: Arc::new(AtomicU64::new(0)),
             watchdog: Mutex::new(None),
+            target: Mutex::new(None),
+            recorder: Mutex::new(None),
+            hotkey_at: Mutex::new(None),
             tray_update_item: Mutex::new(None),
             cfg: Mutex::new(cfg),
         }
+    }
+
+    /// Call before AstroPilot takes the focus.
+    pub fn remember_target(&self) {
+        // Not our own window: that would be remembering ourselves.
+        let ours = self.screen.front_app().map(|a| a.to_lowercase().contains("astropilot")).unwrap_or(false);
+        if !ours {
+            *self.target.lock().unwrap() = Window::in_front();
+        }
+    }
+
+    pub fn focus_target(&self) {
+        if let Some(w) = *self.target.lock().unwrap() {
+            w.focus();
+        }
+    }
+
+    /// Turn "moving the mouse takes over" on or off; returns what it was.
+    pub fn watch_takeover(&self, on: bool) -> bool {
+        self.watchdog.lock().unwrap().as_ref().map(|w| w.takeover.swap(on, std::sync::atomic::Ordering::Relaxed)).unwrap_or(false)
     }
 
     /// The input poster, created on first use (macOS asks for Accessibility then).
@@ -128,7 +155,7 @@ impl AppState {
             return Ok(e.clone());
         }
         // Share the "last own input" clock with the watchdog.
-        let e = Arc::new(DesktopExecutor::with_clock(self.last_input.clone())?);
+        let e = Arc::new(DesktopExecutor::with_clock(self.last_input.clone())?.with_controls(self.screen_impl.controls()));
         *g = Some(e.clone());
         Ok(e)
     }
