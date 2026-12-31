@@ -14,7 +14,7 @@ pub mod watch;
 pub use audio::{Clip, Recorder};
 pub use controls::Controls;
 pub use demo::{DemoExecutor, DemoScreen};
-pub use focus::Window;
+pub use focus::{can_be_transparent, Window};
 pub use input::DesktopExecutor;
 pub use screen::{displays, use_real_pixels, DesktopScreen, DisplayInfo};
 pub use watch::{WatchEvent, Watchdog};

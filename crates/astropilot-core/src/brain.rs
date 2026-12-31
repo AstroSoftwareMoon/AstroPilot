@@ -516,7 +516,8 @@ impl Brain {
                 return OutcomeKind::Planned;
             }
             // Wait for the screen to settle, then look again.
-            let settled = self.settle(&view.frame, run.acted_this_turn, run.cancel).await;
+            let limit = if run.acted_this_turn { self.settings.settle } else { Duration::from_millis(200) };
+            let settled = self.settle(&view.frame, limit, run.cancel).await;
             let moved = settled.as_ref().map(|f| f.changed_from(&view.frame)).unwrap_or(false);
             // The same commands again and nothing moves: stop instead of
             // burning through the step limit.
@@ -548,7 +549,10 @@ impl Brain {
                 // Between steps the app moves on: look again, and give the
                 // next control a moment to appear.
                 if i > 0 && run.acted_this_turn {
-                    if let Some(f) = self.settle(&view.frame, true, run.cancel).await {
+                    // Coordinates need the final picture; a control is looked
+                    // up by name below and keys follow the focus.
+                    let limit = if cmd.target().is_some() { self.settings.settle } else { Duration::from_millis(200) };
+                    if let Some(f) = self.settle(&view.frame, limit, run.cancel).await {
                         view.frame = f;
                     }
                     view.elements = self.controls().await;
@@ -820,9 +824,9 @@ impl Brain {
     }
 
     /// After acting: wait until the picture changes and stops changing (or
-    /// the settle time passes). Returns the newest picture.
-    async fn settle(&self, before: &Frame, acted: bool, cancel: &CancellationToken) -> Option<Frame> {
-        let deadline = Instant::now() + if acted { self.settings.settle } else { Duration::from_millis(200) };
+    /// the time limit passes). Returns the newest picture.
+    async fn settle(&self, before: &Frame, limit: Duration, cancel: &CancellationToken) -> Option<Frame> {
+        let deadline = Instant::now() + limit;
         let mut last: Option<Frame> = None;
         loop {
             if cancel.is_cancelled() {

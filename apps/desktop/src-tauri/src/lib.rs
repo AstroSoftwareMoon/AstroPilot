@@ -467,8 +467,9 @@ async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
     if let Some(w) = &*st.watchdog.lock().unwrap() {
         w.takeover.store(false, Ordering::Relaxed);
     }
-    show_overlay(&app);
     if !demo {
+        // (The demo's desktop is imaginary: nothing to point at.)
+        show_overlay(&app);
         // Out of the way: the task is about your app, not about this window.
         hide_window(&app, "main");
         show_pill(&app);
@@ -477,7 +478,7 @@ async fn run_task(app: AppHandle, text: String) -> CmdResult<()> {
         // Again, now that it is really on screen: the first time, Linux
         // forgets the click-through while the window is being mapped and the
         // companion would swallow AstroPilot's own clicks.
-        if let Some(o) = app.get_webview_window("overlay") {
+        if let Some(o) = app.get_webview_window("overlay").filter(|_| astropilot_os::can_be_transparent()) {
             let _ = o.set_ignore_cursor_events(true);
         }
         tokio::time::sleep(Duration::from_millis(60)).await;
@@ -555,6 +556,9 @@ fn monitor(app: &AppHandle, w: &WebviewWindow) -> Option<tauri::Monitor> {
 
 /// The companion covers the whole display and lets every click through.
 fn show_overlay(app: &AppHandle) {
+    if !astropilot_os::can_be_transparent() {
+        return; // the pill still tells what happens
+    }
     let Some(o) = app.get_webview_window("overlay") else { return };
     if let Some(m) = monitor(app, &o) {
         let _ = o.set_position(*m.position());

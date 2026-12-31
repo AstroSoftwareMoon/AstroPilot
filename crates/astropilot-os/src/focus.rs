@@ -17,6 +17,15 @@ impl Window {
     }
 }
 
+/// Can windows be transparent here? Without a compositor (some light Linux
+/// desktops) a transparent window is a black rectangle over everything.
+pub fn can_be_transparent() -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return std::env::var_os("WAYLAND_DISPLAY").is_some() || platform::has_compositor();
+    #[cfg(any(windows, target_os = "macos"))]
+    true
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
     #[link(name = "user32")]
@@ -69,6 +78,16 @@ mod platform {
         let w = r.value32()?.next()?;
         Some(w as u64)
     }
+    pub fn has_compositor() -> bool {
+        let owner = || -> Option<u32> {
+            let (c, screen) = x11rb::connect(None).ok()?;
+            let atom = c.intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes()).ok()?.reply().ok()?.atom;
+            let owner = c.get_selection_owner(atom).ok()?.reply().ok()?.owner;
+            Some(owner)
+        };
+        owner().unwrap_or(0) != 0
+    }
+
     /// Top-left and width of the window in front, in physical pixels.
     pub fn front_geometry() -> Option<(i32, i32, i32)> {
         let w = front().filter(|w| *w != 0)? as u32;

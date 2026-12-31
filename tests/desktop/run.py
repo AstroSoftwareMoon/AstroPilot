@@ -15,6 +15,7 @@ ap.add_argument("--bin", default="target/debug/astropilot")
 ap.add_argument("--app", help="test the desktop app instead of the command line")
 ap.add_argument("--shots", help="keep screenshots of the app at work here")
 ap.add_argument("--repeat", type=int, default=2, help="how many times to talk to the app")
+ap.add_argument("--no-compositor", action="store_true")
 ap.add_argument("--lang", default="en")
 ap.add_argument("--inside", action="store_true")
 a = ap.parse_args()
@@ -23,7 +24,7 @@ if not a.inside:
     # Its own display and its own session bus, so runs do not disturb each other.
     size = f"{1280 * a.scale}x{800 * a.scale}x24"
     env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
-    sys.exit(subprocess.call(["xvfb-run", "-a", "-s", f"-screen 0 {size} -dpi {96 * a.scale}", "dbus-run-session", "--", sys.executable, __file__, "--inside", "--scale", str(a.scale), "--bin", a.bin, "--repeat", str(a.repeat), "--lang", a.lang, *(["--app", a.app] if a.app else []), *(["--shots", a.shots] if a.shots else [])], env=env))
+    sys.exit(subprocess.call(["xvfb-run", "-a", "-s", f"-screen 0 {size} -dpi {96 * a.scale}", "dbus-run-session", "--", sys.executable, __file__, "--inside", "--scale", str(a.scale), "--bin", a.bin, "--repeat", str(a.repeat), "--lang", a.lang, *(["--no-compositor"] if a.no_compositor else []), *(["--app", a.app] if a.app else []), *(["--shots", a.shots] if a.shots else [])], env=env))
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="astropilot-e2e-"))
 state_file, log = tmp / "state.json", tmp / "requests.jsonl"
@@ -106,7 +107,7 @@ def test_app():
         'pcm.tone_hw { type null }\nctl.!default { type null }\n'
     )
     env.update(ALSA_CONFIG_PATH=f"/usr/share/alsa/alsa.conf:{asound}", ASTROPILOT_WHISPER_BASE_URL=f"http://127.0.0.1:{port}/v1")
-    if shutil.which("picom"):
+    if shutil.which("picom") and not a.no_compositor:
         procs.append(subprocess.Popen(["picom", "--backend", "xrender"], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
     if a.shots and os.environ.get("WALLPAPER"):
         sh("feh", "--no-fehbg", "--bg-fill", os.environ["WALLPAPER"])
@@ -127,6 +128,8 @@ def test_app():
     ask("busca a Ada" if es else "find Ada")
     time.sleep(1.2)
     shot("app-working")
+    if a.no_compositor:
+        check("no black sheet over the screen without a compositor", window("AstroPilot overlay", 1) is None)
     for _ in range(40):
         if state()["searched"] is not None:
             break

@@ -22,7 +22,7 @@ fn field<'a>(user: &'a str, key: &str) -> Option<&'a str> {
 /// The search term in "search for Jev" / "busca Jev en el directorio".
 pub fn search_term(task: &str) -> String {
     let lower = task.to_lowercase();
-    for p in ["search for ", "look up ", "find ", "busca ", "buscar ", "encuentra "] {
+    for p in ["search for ", "look up ", "find ", "busca a ", "buscar a ", "encuentra a ", "busca ", "buscar ", "encuentra "] {
         if let Some(i) = lower.find(p) {
             let rest = &task[i + p.len()..];
             let end =
@@ -109,6 +109,7 @@ mod tests {
     fn term() {
         assert_eq!(search_term("search for Jev in the directory"), "Jev");
         assert_eq!(search_term("busca Jev en el directorio"), "Jev");
+        assert_eq!(search_term("busca a Ada en el directorio"), "Ada");
     }
 
     #[test]
