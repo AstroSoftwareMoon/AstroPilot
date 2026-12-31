@@ -10,7 +10,6 @@ rust-version = "1.88"
 license = "MIT"
 authors = ["AstroSoftwareMoon"]
 repository = "https://github.com/AstroSoftwareMoon/AstroPilot"
-homepage = "https://github.com/AstroSoftwareMoon/AstroPilot"
 
 [profile.release]
 codegen-units = 1
