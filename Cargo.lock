@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "astropilot-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "astropilot-core",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "astropilot-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -248,13 +248,14 @@ dependencies = [
 
 [[package]]
 name = "astropilot-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "astropilot-core",
  "astropilot-os",
  "async-trait",
  "base64 0.23.1",
+ "futures",
  "keyring",
  "serde",
  "serde_json",
@@ -272,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "astropilot-os"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "accessibility-sys",
  "active-win-pos-rs",

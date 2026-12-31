@@ -30,6 +30,9 @@ pub struct DesktopExecutor {
     controls: Option<Arc<Controls>>,
 }
 
+/// Stored while an action is under way: later than any time.
+const ACTING: u64 = u64::MAX;
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -64,13 +67,20 @@ impl DesktopExecutor {
                 match msg {
                     Msg::Run(job) => {
                         let (cmd, frame, mode, reply) = *job;
-                        li.store(now_ms(), Ordering::Relaxed);
+                        // For as long as it takes: a long text is typed for seconds.
+                        li.store(ACTING, Ordering::Relaxed);
                         let restore = if mode == Mode::Background { enigo.location().ok() } else { None };
                         let r = run(&mut enigo, &cmd, &frame, mode, &mut held_keys, &mut held_button);
                         if let Some((x, y)) = restore {
                             if held_button.is_none() {
                                 let _ = enigo.move_mouse(x, y, Coordinate::Abs);
                             }
+                        }
+                        // X11 queues keys and plays them with a delay. Asking
+                        // for something waits until the queue is done, so
+                        // "executed" means it happened.
+                        if cfg!(target_os = "linux") {
+                            let _ = enigo.location();
                         }
                         li.store(now_ms(), Ordering::Relaxed);
                         let _ = reply.send(r);

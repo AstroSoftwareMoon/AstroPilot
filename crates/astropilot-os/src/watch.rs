@@ -49,13 +49,16 @@ impl Watchdog {
                 let mut last_esc: Option<Instant> = None;
                 let mut esc_down = false;
                 let mut keys_before: Vec<Keycode> = Vec::new();
-                let mut anchor = (0, 0);
+                let mut buttons_before: Vec<bool> = Vec::new();
+                let mut previous_look = 0;
+                let mut anchor: Option<(i32, i32)> = None;
                 while r.load(Ordering::Relaxed) {
+                    let this_look = now_ms();
                     let keys = dev.get_keys();
                     let mouse = dev.get_mouse();
                     let (x, y) = mouse.coords;
                     pointer.store(pack(x, y), Ordering::Relaxed);
-                    let own = now_ms().saturating_sub(last_own_input.load(Ordering::Relaxed)) < OWN_INPUT_GRACE_MS;
+                    let own = is_own(last_own_input.load(Ordering::Relaxed), previous_look, now_ms());
 
                     let esc = keys.contains(&Keycode::Escape);
                     if esc && !esc_down {
@@ -74,17 +77,26 @@ impl Watchdog {
                     // there, fast or slow, is the user.
                     let watching = t.load(Ordering::Relaxed);
                     if own || !watching {
-                        anchor = (x, y);
+                        anchor = Some((x, y));
                     } else {
-                        let moved = (anchor.0 - x).abs() + (anchor.1 - y).abs() > TAKEOVER_PX;
+                        let (ax, ay) = *anchor.get_or_insert((x, y));
+                        let moved = (ax - x).abs() + (ay - y).abs() > TAKEOVER_PX;
                         let typed = keys.iter().any(|k| !keys_before.contains(k) && *k != Keycode::Escape);
-                        let clicked = mouse.button_pressed.iter().skip(1).any(|b| *b);
+                        // Pressed just now, not merely down: AstroPilot can be
+                        // holding a button itself.
+                        let clicked = mouse.button_pressed.iter().enumerate().any(|(i, b)| *b && buttons_before.get(i) != Some(&true));
                         if moved || typed || clicked {
+                            tracing::info!(
+                                "take-over: moved={moved} ({ax},{ay} → {x},{y}) typed={typed} {keys:?} clicked={clicked} {:?}",
+                                mouse.button_pressed
+                            );
                             t.store(false, Ordering::Relaxed);
                             on_event(WatchEvent::TakeOver);
                         }
                     }
                     keys_before = keys;
+                    buttons_before = mouse.button_pressed;
+                    previous_look = this_look;
                     std::thread::sleep(Duration::from_millis(25));
                 }
             })
@@ -97,8 +109,29 @@ impl Watchdog {
     }
 }
 
+/// Could what we see now be our own doing? Yes while we act and shortly
+/// after, and also when we acted at any time since the previous look: a busy
+/// display server can hold a look back for longer than any fixed grace.
+fn is_own(last_own_input: u64, previous_look: u64, now: u64) -> bool {
+    last_own_input >= previous_look || now.saturating_sub(last_own_input) < OWN_INPUT_GRACE_MS
+}
+
 impl Drop for Watchdog {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_input() {
+        assert!(is_own(u64::MAX, 100, 5_000), "while acting");
+        assert!(is_own(1_000, 1_200, 1_300), "just after");
+        assert!(is_own(1_000, 900, 3_000), "the look before was before we acted");
+        assert!(!is_own(1_000, 2_975, 3_000), "long ago: this is the user");
+        assert!(!is_own(0, 975, 1_000), "never acted");
     }
 }

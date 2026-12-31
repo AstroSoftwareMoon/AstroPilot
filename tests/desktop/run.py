@@ -15,6 +15,7 @@ ap.add_argument("--bin", default="target/debug/astropilot")
 ap.add_argument("--app", help="test the desktop app instead of the command line")
 ap.add_argument("--shots", help="keep screenshots of the app at work here")
 ap.add_argument("--repeat", type=int, default=2, help="how many times to talk to the app")
+ap.add_argument("--lang", default="en")
 ap.add_argument("--inside", action="store_true")
 a = ap.parse_args()
 here = pathlib.Path(__file__).resolve().parent
@@ -22,7 +23,7 @@ if not a.inside:
     # Its own display and its own session bus, so runs do not disturb each other.
     size = f"{1280 * a.scale}x{800 * a.scale}x24"
     env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
-    sys.exit(subprocess.call(["xvfb-run", "-a", "-s", f"-screen 0 {size} -dpi {96 * a.scale}", "dbus-run-session", "--", sys.executable, __file__, "--inside", "--scale", str(a.scale), "--bin", a.bin, "--repeat", str(a.repeat), *(["--app", a.app] if a.app else []), *(["--shots", a.shots] if a.shots else [])], env=env))
+    sys.exit(subprocess.call(["xvfb-run", "-a", "-s", f"-screen 0 {size} -dpi {96 * a.scale}", "dbus-run-session", "--", sys.executable, __file__, "--inside", "--scale", str(a.scale), "--bin", a.bin, "--repeat", str(a.repeat), "--lang", a.lang, *(["--app", a.app] if a.app else []), *(["--shots", a.shots] if a.shots else [])], env=env))
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="astropilot-e2e-"))
 state_file, log = tmp / "state.json", tmp / "requests.jsonl"
@@ -93,7 +94,7 @@ def window(title, tries=60):
 
 def test_app():
     (tmp / "app.json").write_text('{"onboarded": true}')
-    (tmp / "config.toml").write_text('provider = "openai-compatible:test"\nallow_drive = true\nmode = "drive"\nlang = "en"\ncheck_updates = false\nstt = "local:"\n')
+    (tmp / "config.toml").write_text('provider = "openai-compatible:test"\nallow_drive = true\nmode = "drive"\nlang = "' + a.lang + '"\ncheck_updates = false\nstt = "local:"\n')
     # A microphone that plays a tone: ALSA reads the "recording" from a file.
     tone = tmp / "tone.raw"
     tone.write_bytes(b"".join(int(12000 * math.sin(i / 48000 * 440 * math.tau)).to_bytes(2, "little", signed=True) for i in range(48000)) * 30)
@@ -107,6 +108,9 @@ def test_app():
     env.update(ALSA_CONFIG_PATH=f"/usr/share/alsa/alsa.conf:{asound}", ASTROPILOT_WHISPER_BASE_URL=f"http://127.0.0.1:{port}/v1")
     if shutil.which("picom"):
         procs.append(subprocess.Popen(["picom", "--backend", "xrender"], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
+    if a.shots and os.environ.get("WALLPAPER"):
+        sh("feh", "--no-fehbg", "--bg-fill", os.environ["WALLPAPER"])
+    es = a.lang == "es"
     fresh_form()
     procs.append(subprocess.Popen([a.app], env=env, stderr=subprocess.DEVNULL))
     main = window("AstroPilot")
@@ -120,7 +124,7 @@ def test_app():
         sh("xdotool", "type", "--delay", "15", text)
         sh("xdotool", "key", "Return")
 
-    ask("find Ada by number")
+    ask("busca a Ada" if es else "find Ada")
     time.sleep(1.2)
     shot("app-working")
     for _ in range(40):
@@ -128,16 +132,18 @@ def test_app():
             break
         time.sleep(0.2)
     check("the app gets out of the way and works in your window", state()["searched"] == "Ada", state())
+    time.sleep(2.5)
+    last = sorted((tmp / "runs").glob("*.jsonl"), key=lambda f: f.stat().st_mtime)[-1].read_text()
+    check("and it ends well", '"outcome":"Done"' in last, last)
     check("its own window is hidden meanwhile", window("AstroPilot", 1) is None)
     check("the pill shows what happens", window("AstroPilot pill", 4) is not None)
-    time.sleep(1.5)
     shot("app-finished")
 
     # A tap on the shortcut brings the window back.
     sh("xdotool", "key", "ctrl+shift+space")
     check("a tap on the shortcut opens the window", window("AstroPilot", 12) is not None)
     time.sleep(0.8)
-    ask("mislabel the button")
+    ask("dile que voy" if es else "tell her I am in")
     pill = window("AstroPilot pill", 20)
     # The question is there when the pill shows its amber countdown.
     amber = 0
@@ -205,8 +211,11 @@ try:
     s = state()
     check("drive: screenshot pixels map to the screen", code == 0 and s["searched"] == "Ada", f"{s}\n{out}")
 
+    code, out = run("run", "--mode", "drive", "write an essay")
+    check("typing a long text is not taken for the user", code == 0 and len(state()["query"]) == 440, f"{len(state()['query'])}\n{out[-400:]}")
+
     code, out = run("run", "--mode", "drive", "mislabel the button")
-    check("a Send button called Search still asks (and no answer is no)", code == 130 and not state()["sent"], out)
+    check("a Send button called Search still asks (and no answer is no)", code == 130 and "sends a message" in out and not state()["sent"], out)
 
     fresh_form()
     run("routines", "add", "find ada", "--line", 'type [textfield "Name"] "Ada"', "--line", 'press [button "Search"]')

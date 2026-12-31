@@ -15,8 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-astropilot-core = { version = "0.1.0", path = "../astropilot-core" }
-astropilot-os = { version = "0.1.0", path = "../astropilot-os" }
+astropilot-core = { path = "../astropilot-core" }
+astropilot-os = { path = "../astropilot-os" }
 async-trait = "0.1.92"
 base64 = "0.23.1"
 chrono = "0.4.46"

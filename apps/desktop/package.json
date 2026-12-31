@@ -1,7 +1,7 @@
 {
   "name": "astropilot-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Build tooling for the AstroPilot desktop app (the UI itself needs no build step)",
   "scripts": {
     "tauri": "tauri",

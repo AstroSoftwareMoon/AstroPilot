@@ -223,6 +223,35 @@ async fn stop_listening(app: &AppHandle) -> anyhow::Result<String> {
     astropilot_core::stt::transcribe(&spec, &creds, clip.wav, "audio/wav", Some(&lang)).await
 }
 
+/// Ask the chosen model for one word: is the key good, and how fast is it?
+/// No screenshot is sent. Returns milliseconds.
+#[tauri::command]
+async fn test_model(st: State<'_, AppState>) -> CmdResult<u64> {
+    let planner = {
+        let cfg = st.cfg.lock().unwrap();
+        let creds = st.keys.lock().unwrap();
+        providers::build(&ProviderSpec::parse(&cfg.provider).map_err(err)?, &creds).map_err(err)?
+    };
+    let t = std::time::Instant::now();
+    let req = providers::PlanRequest {
+        system: "Reply with the single word ok.".into(),
+        user: "Task: ping".into(),
+        image_b64: None,
+        max_tokens: 2048,
+    };
+    let ask = async {
+        let mut s = planner.stream(req).await?;
+        futures::StreamExt::next(&mut s)
+            .await
+            .unwrap_or_else(|| Err(anyhow::anyhow!("the model answered nothing / el modelo no respondió nada")))
+    };
+    tokio::time::timeout(Duration::from_secs(45), ask)
+        .await
+        .map_err(|_| "no answer in 45 s / sin respuesta en 45 s".to_string())?
+        .map_err(err)?;
+    Ok(t.elapsed().as_millis() as u64)
+}
+
 #[tauri::command]
 async fn mic_start(app: AppHandle) -> CmdResult<()> {
     start_listening(&app).await.map_err(err)
@@ -763,6 +792,7 @@ pub fn run() {
             skip_version,
             check_update,
             agree_to_share,
+            test_model,
             mic_start,
             mic_stop,
             open_main,

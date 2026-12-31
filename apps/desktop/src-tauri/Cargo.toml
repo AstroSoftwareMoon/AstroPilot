@@ -22,8 +22,9 @@ tauri-build = "2.6.3"
 
 [dependencies]
 anyhow = "1.0.105"
-astropilot-core = { version = "0.1.0", path = "../../../crates/astropilot-core" }
-astropilot-os = { version = "0.1.0", path = "../../../crates/astropilot-os" }
+astropilot-core = { path = "../../../crates/astropilot-core" }
+astropilot-os = { path = "../../../crates/astropilot-os" }
+futures = "0.3"
 async-trait = "0.1.92"
 base64 = "0.23.1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }

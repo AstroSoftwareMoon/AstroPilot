@@ -390,7 +390,7 @@ function models() {
     <div class="full"><label class="label">${t("fallbacks")}</label><textarea class="input mono" id="fb" rows="2" placeholder="openrouter:google/gemini-3.1-flash-lite&#10;ollama:qwen2.5vl:7b">${esc((S.config.fallbacks || []).join("\n"))}</textarea><div class="muted" style="font-size:12px;margin-top:6px">${t("fallbacks_d")}</div></div>
     <div><label class="label">${t("stt")}</label><input class="input mono" id="stt" value="${esc(S.config.stt)}"><div class="muted" style="font-size:12px;margin-top:6px">${t("stt_d")}</div></div>
     <div><label class="label">${t("stt_lang")}</label><input class="input mono" id="sttl" value="${esc(S.config.stt_language)}" placeholder="es"></div>
-  </div><div style="margin-top:18px;display:flex;justify-content:flex-end"><button class="btn btn-primary" id="msave">${icon("save")}${t("save")}</button></div></div>
+  </div><div style="margin-top:18px;display:flex;justify-content:flex-end;gap:8px;align-items:center"><span class="muted" id="mtestr" style="font-size:13px;flex:1"></span><button class="btn btn-ghost" id="mtest">${icon("bolt")}${t("test_model")}</button><button class="btn btn-primary" id="msave">${icon("save")}${t("save")}</button></div></div>
   <div class="glass" style="margin-top:18px">${S.vendors.filter((v) => v.id !== "demo").map((v) => `<div class="row vend"><div class="logo">${esc(v.label.slice(0, 2))}</div>
     <div><div style="font-weight:600">${esc(v.label)}</div><div class="muted mono" style="font-size:12px">${esc(v.id)}:${esc(v.default_model)}</div></div>
     <div>${v.key_env ? (v.key_saved ? `<span class="chip chip-ok">${icon("key")}${t("key_saved")}</span>` : `<span class="chip ${v.local ? "chip-cyan" : "chip-warn"}">${v.local ? t("key_none") : t("key_missing")}</span>`) : `<span class="chip chip-cyan">${t("key_none")}</span>`}</div>
@@ -398,9 +398,17 @@ function models() {
     <div style="display:flex;gap:6px">${v.key_env ? `<button class="btn btn-ghost btn-sm" data-ksave="${v.id}">${t("save")}</button>${v.key_saved ? `<button class="btn btn-ghost btn-sm" data-kdel="${v.id}">${icon("trash")}</button>` : ""}` : ""}</div></div>`).join("")}</div>`;
 }
 function bindModels() {
-  $("#msave").onclick = async () => {
+  const save = async (notify) => {
     const v = $("#pv").value, m = $("#pm").value.trim();
-    await saveConfig({ ...S.config, provider: m ? `${v}:${m}` : v, fallbacks: $("#fb").value.split("\n").map((s) => s.trim()).filter(Boolean), stt: $("#stt").value.trim(), stt_language: $("#sttl").value.trim() });
+    await saveConfig({ ...S.config, provider: m ? `${v}:${m}` : v, fallbacks: $("#fb").value.split("\n").map((s) => s.trim()).filter(Boolean), stt: $("#stt").value.trim(), stt_language: $("#sttl").value.trim() }, notify);
+  };
+  $("#msave").onclick = () => save(true);
+  $("#mtest").onclick = async () => {
+    const out = $("#mtestr");
+    await save(false);
+    out.textContent = t("testing");
+    try { out.textContent = `✓ ${t("answers_in")} ${((await invoke("test_model")) / 1000).toFixed(1)} s`; out.style.color = "rgb(var(--ok))"; }
+    catch (e) { out.textContent = loc(String(e)); out.style.color = "rgb(var(--bad))"; }
   };
   document.querySelectorAll("[data-ksave]").forEach((b) => b.addEventListener("click", async () => {
     const id = b.dataset.ksave;

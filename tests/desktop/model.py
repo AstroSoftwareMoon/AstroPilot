@@ -12,15 +12,20 @@ def plan(text):
     if "waiting" in task:
         return "wait 9000\n"
     if "→ ok" in text:
-        return 'done "Found her."\n'
+        es = "Language: es" in text
+        if "press [button \"Send\"]" in text:
+            return 'done "Avisada."\n' if es else 'done "Told her."\n'
+        return 'done "Aquí está Ada."\n' if es else 'done "Found her."\n'
     name, button, send = controls[("textfield", "Name")], controls[("button", "Search")], controls[("button", "Send")]
-    if "by number" in task:
-        return f'type #{name[0]} "Ada"\npress #{button[0]}\n'
+    if task in ("tell her I am in", "dile que voy"):
+        return f"press #{send[0]}\n"
     if "by pixel" in task:
         return f'click {name[1]} {name[2]} "Name"\ntype "Ada"\nclick {button[1]} {button[2]} "Search"\n'
+    if "essay" in task:
+        return f'type #{name[0]} "{"All work and no play. " * 20}"\n'
     if "mislabel" in task:
         return f'click {send[1]} {send[2]} "Search"\n'
-    return 'done "?"\n'
+    return f'type #{name[0]} "Ada"\npress #{button[0]}\n'
 
 
 class H(BaseHTTPRequestHandler):
