@@ -63,6 +63,17 @@ pub enum ElementAction {
     SetText(String),
 }
 
+/// What a click at a point would really hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Covering {
+    /// The app in front (or nobody can tell).
+    Nothing,
+    /// Another app: the Dock, a taskbar, a window kept on top.
+    Other,
+    /// AstroPilot's own pill.
+    Own,
+}
+
 /// What the brain looks at while it plans one turn.
 struct View {
     frame: Frame,
@@ -78,6 +89,10 @@ pub trait Executor: Send + Sync {
     /// use the mouse. An error means the element changed or refused.
     async fn act_on(&self, _el: &Element, _action: &ElementAction) -> anyhow::Result<bool> {
         Ok(false)
+    }
+    /// Is something else on top of this screen point?
+    fn covering(&self, _x: i32, _y: i32) -> Covering {
+        Covering::Nothing
     }
     /// Let go of every held key and button.
     async fn release_all(&self) {}
@@ -799,17 +814,30 @@ impl Brain {
     /// pointer never moves), with the mouse in Drive mode or as a fallback.
     async fn perform(&self, cmd: &Command, element: Option<&Element>, frame: &Frame) -> anyhow::Result<()> {
         let mode = self.settings.mode;
-        let Some(el) = element else { return self.executor.execute(cmd, frame, mode).await };
+        let Some(el) = element else {
+            if let Command::Click { x, y, .. } = cmd {
+                let (sx, sy) = frame.to_screen(*x, *y);
+                anyhow::ensure!(
+                    self.executor.covering(sx, sy) != Covering::Own,
+                    "AstroPilot's own pill is on top of that point: use the control's number, or scroll / la píldora de AstroPilot tapa ese punto"
+                );
+            }
+            return self.executor.execute(cmd, frame, mode).await;
+        };
         anyhow::ensure!(el.enabled, "it is disabled / está desactivado");
         let action = match cmd {
             Command::ElType { text, .. } => ElementAction::SetText(text.clone()),
             Command::ElFocus { .. } => ElementAction::Focus,
             _ => ElementAction::Press,
         };
-        if mode == Mode::Background && self.executor.act_on(el, &action).await? {
+        let (sx, sy) = el.center();
+        // The mouse would hit whatever is on top; the control itself can
+        // still be pressed.
+        let covered = self.executor.covering(sx, sy) != Covering::Nothing;
+        if (mode == Mode::Background || covered) && self.executor.act_on(el, &action).await? {
             return Ok(());
         }
-        let (sx, sy) = el.center();
+        anyhow::ensure!(!covered, "another window is on top of it / otra ventana lo tapa");
         let (x, y) = frame.from_screen(sx, sy);
         anyhow::ensure!(frame.contains(x, y), "it is outside the captured screen / está fuera de la pantalla capturada");
         let click = Command::Click { x, y, button: Default::default(), count: 1, label: Some(el.name.clone()) };

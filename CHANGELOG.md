@@ -9,6 +9,7 @@ New / Nuevo
 - Acts on buttons, fields, links and menus by name through the accessibility tree on Linux, Windows and macOS. Background mode no longer moves the pointer. / Actúa sobre botones, campos, enlaces y menús por su nombre; en Segundo plano el puntero ya no se mueve.
 - Hold the shortcut to talk from any app, tap it to type. Native microphone. / Mantén el atajo para hablar desde cualquier app, tócalo para escribir. Micrófono nativo.
 - A floating pill with progress, Stop and the yes/no questions; it never takes the focus. / Una píldora flotante con el progreso, Parar y las preguntas, que no roba el foco.
+- Notices when the Dock, a taskbar or another window covers a control, and presses the control itself instead. / Detecta si el Dock, la barra de tareas u otra ventana tapa un control, y pulsa el control directamente.
 - The safety gate checks the real name of what is clicked. / La puerta de seguridad comprueba el nombre real de lo que se pulsa.
 - Asks once per provider before the first screenshot. / Pregunta una vez por proveedor antes de la primera captura.
 - Routines remember controls by name. "Save and test" for models. `astropilot look`, `run --voice`, `--share`, `--delay`. / Las rutinas recuerdan los controles por su nombre. "Guardar y probar" para los modelos.

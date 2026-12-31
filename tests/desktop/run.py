@@ -47,13 +47,13 @@ def sh(*c):
     return subprocess.run(c, capture_output=True, text=True, env=env).stdout.strip()
 
 
-def fresh_form():
+def fresh_form(*extra):
     global form
     if "form" in globals():
         form.kill()
         form.wait()
     state_file.unlink(missing_ok=True)
-    form = subprocess.Popen([sys.executable, here / "form.py", state_file], env=env, stderr=subprocess.DEVNULL)
+    form = subprocess.Popen([sys.executable, here / "form.py", state_file, *extra], env=env, stderr=subprocess.DEVNULL)
     for _ in range(100):
         if state_file.exists() and "Directory" in sh("xdotool", "getactivewindow", "getwindowname"):
             break
@@ -208,6 +208,12 @@ try:
     code, out = run("run", "--mode", "drive", "find Ada by number")
     s = state()
     check("drive: real clicks land on the control", code == 0 and s["searched"] == "Ada", f"{s}\n{out}")
+
+    fresh_form("--cover")
+    time.sleep(1)
+    code, out = run("run", "--mode", "drive", "find Ada by number")
+    s = state()
+    check("drive: a covered button is pressed, not what covers it", code == 0 and s["searched"] == "Ada" and "cover" not in s, f"{s}\n{out}")
 
     fresh_form()
     code, out = run("run", "--mode", "drive", "find Ada by pixel")

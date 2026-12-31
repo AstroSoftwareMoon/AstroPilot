@@ -53,5 +53,19 @@ send.connect("clicked", on_send)
 query.connect("changed", on_change)
 win.connect("destroy", Gtk.main_quit)
 win.show_all()
+if "--cover" in sys.argv:
+    # Something kept on top of the Search button, like a dock.
+    cover = Gtk.Window(title="Cover", accept_focus=False, focus_on_map=False, skip_taskbar_hint=True)
+    cover.set_keep_above(True)
+    cover.set_default_size(140, 90)
+    cover.connect("button-press-event", lambda *_: (state.update(cover=True), save()))
+    cover.add_events(256)
+
+    def place():
+        x, y = win.get_window().get_origin()[1:]
+        cover.move(x + 430, y + 5)
+        cover.show_all()
+
+    GLib.timeout_add(500, place)
 GLib.idle_add(save)
 Gtk.main()

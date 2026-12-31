@@ -2,6 +2,8 @@
 //! AstroPilot had to ask something. Without this, the next keystrokes would
 //! go to AstroPilot's own window.
 
+use astropilot_core::brain::Covering;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window(u64);
 
@@ -17,6 +19,11 @@ impl Window {
     }
 }
 
+/// What is on top of a screen point: the app in front, or something else?
+pub fn covering(x: i32, y: i32) -> Covering {
+    platform::covering(x, y)
+}
+
 /// Can windows be transparent here? Without a compositor (some light Linux
 /// desktops) a transparent window is a black rectangle over everything.
 pub fn can_be_transparent() -> bool {
@@ -28,10 +35,33 @@ pub fn can_be_transparent() -> bool {
 
 #[cfg(target_os = "windows")]
 mod platform {
+    use super::Covering;
     #[link(name = "user32")]
     extern "system" {
         fn GetForegroundWindow() -> isize;
         fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn WindowFromPoint(point: Point) -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    }
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    /// By process: menus and drop-downs are windows of their own. Windows
+    /// that let clicks through (the companion) are skipped by the system.
+    pub fn covering(x: i32, y: i32) -> Covering {
+        let pid = |w: isize| {
+            let mut p = 0;
+            unsafe { GetWindowThreadProcessId(w, &mut p) };
+            p
+        };
+        let (top, front) = unsafe { (WindowFromPoint(Point { x, y }), GetForegroundWindow()) };
+        match pid(top) {
+            p if top == 0 || p == pid(front) => Covering::Nothing,
+            p if p == std::process::id() => Covering::Own,
+            _ => Covering::Other,
+        }
     }
     pub fn front() -> Option<u64> {
         Some(unsafe { GetForegroundWindow() } as u64)
@@ -44,11 +74,32 @@ mod platform {
 /// On macOS the unit is the application: its process id.
 #[cfg(target_os = "macos")]
 mod platform {
+    use super::Covering;
     use accessibility_sys::*;
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::string::CFString;
 
+    /// `Own` is never reported: the companion may answer for every point.
+    pub fn covering(x: i32, y: i32) -> Covering {
+        let Some(front) = front() else { return Covering::Nothing };
+        unsafe {
+            let all = CFType::wrap_under_create_rule(AXUIElementCreateSystemWide() as _);
+            let mut hit: AXUIElementRef = std::ptr::null_mut();
+            if AXUIElementCopyElementAtPosition(all.as_CFTypeRef() as AXUIElementRef, x as f32, y as f32, &mut hit) != kAXErrorSuccess
+                || hit.is_null()
+            {
+                return Covering::Nothing;
+            }
+            let hit = CFType::wrap_under_create_rule(hit as _);
+            let mut pid = 0;
+            if AXUIElementGetPid(hit.as_CFTypeRef() as AXUIElementRef, &mut pid) != kAXErrorSuccess || pid as u64 == front {
+                Covering::Nothing
+            } else {
+                Covering::Other
+            }
+        }
+    }
     pub fn front() -> Option<u64> {
         active_win_pos_rs::get_active_window().ok().map(|w| w.process_id)
     }
@@ -67,8 +118,9 @@ mod platform {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform {
+    use super::Covering;
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask};
+    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, MapState};
 
     pub fn front() -> Option<u64> {
         let (c, screen) = x11rb::connect(None).ok()?;
@@ -78,6 +130,40 @@ mod platform {
         let w = r.value32()?.next()?;
         Some(w as u64)
     }
+    /// Walk the windows from the top until one contains the point.
+    pub fn covering(x: i32, y: i32) -> Covering {
+        let look = || -> Option<Covering> {
+            let front = front()? as u32;
+            let (c, screen) = x11rb::connect(None).ok()?;
+            let root = c.setup().roots.get(screen)?.root;
+            let atom = |n: &[u8]| Some(c.intern_atom(false, n).ok()?.reply().ok()?.atom);
+            let stacking =
+                c.get_property(false, root, atom(b"_NET_CLIENT_LIST_STACKING")?, AtomEnum::WINDOW, 0, 1024).ok()?.reply().ok()?;
+            let (name, utf8) = (atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?);
+            let windows: Vec<u32> = stacking.value32()?.collect();
+            for w in windows.into_iter().rev() {
+                if w == front {
+                    return Some(Covering::Nothing);
+                }
+                let title = c.get_property(false, w, name, utf8, 0, 64).ok()?.reply().ok().map(|r| r.value).unwrap_or_default();
+                if title == b"AstroPilot overlay" {
+                    continue; // lets clicks through
+                }
+                let visible = c.get_window_attributes(w).ok()?.reply().ok().is_some_and(|a| a.map_state == MapState::VIEWABLE);
+                let (Some(g), Some(at)) = (c.get_geometry(w).ok()?.reply().ok(), c.translate_coordinates(w, root, 0, 0).ok()?.reply().ok())
+                else {
+                    continue;
+                };
+                let (dx, dy) = (x - at.dst_x as i32, y - at.dst_y as i32);
+                if visible && dx >= 0 && dy >= 0 && dx < g.width as i32 && dy < g.height as i32 {
+                    return Some(if title == b"AstroPilot pill" { Covering::Own } else { Covering::Other });
+                }
+            }
+            None
+        };
+        look().unwrap_or(Covering::Nothing)
+    }
+
     pub fn has_compositor() -> bool {
         let owner = || -> Option<u32> {
             let (c, screen) = x11rb::connect(None).ok()?;

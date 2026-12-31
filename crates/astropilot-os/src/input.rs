@@ -2,7 +2,7 @@
 //! objects to stay on one thread).
 
 use crate::controls::Controls;
-use astropilot_core::brain::ElementAction;
+use astropilot_core::brain::{Covering, ElementAction};
 use astropilot_core::grammar::{Command, MouseButton};
 use astropilot_core::instant::normalize;
 use astropilot_core::{Element, Executor, Frame, Mode};
@@ -114,6 +114,10 @@ impl DesktopExecutor {
 
 #[async_trait]
 impl Executor for DesktopExecutor {
+    fn covering(&self, x: i32, y: i32) -> Covering {
+        crate::focus::covering(x, y)
+    }
+
     async fn act_on(&self, el: &Element, action: &ElementAction) -> anyhow::Result<bool> {
         match &self.controls {
             Some(c) => c.act(el, action).await,

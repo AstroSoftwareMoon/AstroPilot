@@ -93,10 +93,8 @@ jobs:
         run: |
           cargo build -p astropilot-cli
           python tests/desktop/run_windows.py target/debug/astropilot.exe
-      # Informative: whether a runner may read other apps is up to its image.
       - name: The real Calculator (macOS)
         if: runner.os == 'macOS'
-        continue-on-error: true
         run: |
           cargo build -p astropilot-cli
           tests/desktop/run_macos.sh target/debug/astropilot
