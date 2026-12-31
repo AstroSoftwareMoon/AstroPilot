@@ -26,6 +26,18 @@ def plan(text):
 class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["content-length"]))
+        if self.path.endswith("/audio/transcriptions"):
+            # "Hears" the task when real sound arrives as a 16 kHz mono WAV.
+            i = body.find(b"RIFF")
+            rate, pcm = int.from_bytes(body[i + 24 : i + 28], "little"), body[i + 44 : i + 44 + 32000]
+            loud = max(abs(int.from_bytes(pcm[k : k + 2], "little", signed=True)) for k in range(0, len(pcm) - 1, 2))
+            answer = json.dumps({"text": "find Ada by number" if i >= 0 and rate == 16000 and loud > 3000 else ""}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+            return
         with open(LOG, "ab") as f:
             f.write(body + b"\n")
         text = json.loads(body)["messages"][1]["content"][0]["text"]

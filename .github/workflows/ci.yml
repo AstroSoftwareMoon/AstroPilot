@@ -28,12 +28,37 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev \
-            libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
+            libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev libasound2-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Offline demo
         run: cargo run -q -p astropilot-cli -- demo
+
+  real-desktop:
+    name: Linux · real windows, clicks, keys and voice
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev \
+            libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev libasound2-dev \
+            xvfb openbox xdotool x11-xserver-utils at-spi2-core python3-gi gir1.2-gtk-3.0 dbus-x11 picom imagemagick
+      - run: cargo build -p astropilot-cli -p astropilot-desktop
+      - name: Command line, at normal and double scale
+        run: |
+          /usr/bin/python3 tests/desktop/run.py
+          /usr/bin/python3 tests/desktop/run.py --scale 2
+      - name: Desktop app, with voice
+        run: |
+          mkdir -p shots
+          /usr/bin/python3 tests/desktop/run.py --app target/debug/astropilot-app --shots shots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: desktop-shots, path: shots, if-no-files-found: ignore }
 
   cli-minimal:
     name: Linux · CLI with only its own libraries
@@ -45,7 +70,7 @@ jobs:
       # The same list as the release's Linux CLI job: no WebKit here, so a missing library fails this job, not a release.
       - run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev libx11-dev libxcb1-dev libdrm-dev libgbm-dev libegl-dev libdbus-1-dev libpipewire-0.3-dev
+          sudo apt-get install -y pkg-config libwayland-dev libx11-dev libxcb1-dev libdrm-dev libgbm-dev libegl-dev libdbus-1-dev libpipewire-0.3-dev libasound2-dev
       - run: cargo build --release -p astropilot-cli
       - run: ./target/release/astropilot demo
 
@@ -62,3 +87,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p astropilot-core -p astropilot-cli
       - run: cargo check -p astropilot-desktop
+      - name: A real window, real clicks (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cargo build -p astropilot-cli
+          python tests/desktop/run_windows.py target/debug/astropilot.exe
+      # Informative: whether a runner may read other apps is up to its image.
+      - name: Read a real window (macOS)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          cargo build -p astropilot-cli
+          open -a Calculator
+          ./target/debug/astropilot look --delay 4

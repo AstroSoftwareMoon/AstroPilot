@@ -18,3 +18,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Screenshots are resized and compared all the time: unoptimised, that alone
+# makes development builds and tests several times slower.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.astropilot-core]
+opt-level = 2

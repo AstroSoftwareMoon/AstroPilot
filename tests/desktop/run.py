@@ -7,13 +7,14 @@ and keys, the real accessibility tree. Nothing simulated but the model.
 
 Needs: xvfb openbox xdotool x11-xserver-utils at-spi2-core python3-gi gir1.2-gtk-3.0 dbus
 """
-import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import argparse, json, math, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--scale", type=int, default=1)
 ap.add_argument("--bin", default="target/debug/astropilot")
 ap.add_argument("--app", help="test the desktop app instead of the command line")
 ap.add_argument("--shots", help="keep screenshots of the app at work here")
+ap.add_argument("--repeat", type=int, default=2, help="how many times to talk to the app")
 ap.add_argument("--inside", action="store_true")
 a = ap.parse_args()
 here = pathlib.Path(__file__).resolve().parent
@@ -21,11 +22,11 @@ if not a.inside:
     # Its own display and its own session bus, so runs do not disturb each other.
     size = f"{1280 * a.scale}x{800 * a.scale}x24"
     env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
-    sys.exit(subprocess.call(["xvfb-run", "-a", "-s", f"-screen 0 {size} -dpi {96 * a.scale}", "dbus-run-session", "--", sys.executable, __file__, "--inside", "--scale", str(a.scale), "--bin", a.bin, *(["--app", a.app] if a.app else []), *(["--shots", a.shots] if a.shots else [])], env=env))
+    sys.exit(subprocess.call(["xvfb-run", "-a", "-s", f"-screen 0 {size} -dpi {96 * a.scale}", "dbus-run-session", "--", sys.executable, __file__, "--inside", "--scale", str(a.scale), "--bin", a.bin, "--repeat", str(a.repeat), *(["--app", a.app] if a.app else []), *(["--shots", a.shots] if a.shots else [])], env=env))
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="astropilot-e2e-"))
 state_file, log = tmp / "state.json", tmp / "requests.jsonl"
-port = 18100 + a.scale + (10 if a.app else 0)
+port = 18100 + os.getpid() % 5000
 env = {
     **os.environ,
     "GDK_SCALE": str(a.scale),
@@ -92,7 +93,18 @@ def window(title, tries=60):
 
 def test_app():
     (tmp / "app.json").write_text('{"onboarded": true}')
-    (tmp / "config.toml").write_text('provider = "openai-compatible:test"\nallow_drive = true\nmode = "drive"\nlang = "en"\ncheck_updates = false\n')
+    (tmp / "config.toml").write_text('provider = "openai-compatible:test"\nallow_drive = true\nmode = "drive"\nlang = "en"\ncheck_updates = false\nstt = "local:"\n')
+    # A microphone that plays a tone: ALSA reads the "recording" from a file.
+    tone = tmp / "tone.raw"
+    tone.write_bytes(b"".join(int(12000 * math.sin(i / 48000 * 440 * math.tau)).to_bytes(2, "little", signed=True) for i in range(48000)) * 30)
+    asound = tmp / "asound.conf"
+    asound.write_text(
+        'pcm.!default { type plug slave.pcm tone }\n'
+        f'pcm.tone {{ type file slave.pcm silent file /dev/null infile "{tone}" format raw }}\n'
+        'pcm.silent { type null }\n'
+        'pcm.tone_hw { type null }\nctl.!default { type null }\n'
+    )
+    env.update(ALSA_CONFIG_PATH=f"/usr/share/alsa/alsa.conf:{asound}", ASTROPILOT_WHISPER_BASE_URL=f"http://127.0.0.1:{port}/v1")
     if shutil.which("picom"):
         procs.append(subprocess.Popen(["picom", "--backend", "xrender"], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
     fresh_form()
@@ -127,7 +139,15 @@ def test_app():
     time.sleep(0.8)
     ask("mislabel the button")
     pill = window("AstroPilot pill", 20)
-    time.sleep(2.5)
+    # The question is there when the pill shows its amber countdown.
+    amber = 0
+    for _ in range(40):
+        time.sleep(0.25)
+        colours = subprocess.run(["import", "-window", pill, "-fill", "white", "-fuzz", "8%", "-opaque", "#ffb020", "-fill", "black", "+opaque", "white", "-format", "%[fx:mean*w*h]", "info:"], capture_output=True, text=True, env=env).stdout
+        amber = float(colours or 0)
+        if state()["sent"] or amber > 20:
+            break
+    time.sleep(0.4)
     shot("app-asks")
     check("nothing is sent before the answer", not state()["sent"])
     geo = dict(l.split("=") for l in sh("xdotool", "getwindowgeometry", "--shell", pill).splitlines() if "=" in l)
@@ -141,6 +161,22 @@ def test_app():
             break
         time.sleep(0.2)
     check("Allow on the pill sends it", state()["sent"], state())
+
+    # Hold the shortcut and talk, without ever leaving the other app. More
+    # than once: a click lost now and then is still a lost click.
+    good = 0
+    for i in range(a.repeat):
+        time.sleep(1 + 1.7 * (i % 4))
+        fresh_form()
+        sh("xdotool", "keydown", "ctrl", "keydown", "shift", "keydown", "space")
+        time.sleep(1.3)
+        shot("app-listens")
+        sh("xdotool", "keyup", "space", "keyup", "shift", "keyup", "ctrl")
+        for _ in range(40):
+            if state()["searched"] is not None:
+                break
+        good += state()["searched"] == "Ada"
+    check(f"hold the shortcut, talk, and it is done ({good} of {a.repeat})", good == a.repeat, state())
 
 
 try:

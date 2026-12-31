@@ -10,6 +10,7 @@ use zbus::Connection;
 
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const APPLICATION: &str = "org.a11y.atspi.Application";
 const COMPONENT: &str = "org.a11y.atspi.Component";
 const ACTION: &str = "org.a11y.atspi.Action";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
@@ -61,9 +62,13 @@ where
     m.body().deserialize::<R>()
 }
 
-async fn name_of(bus: &Connection, n: &Node) -> String {
-    let v: zbus::Result<zbus::zvariant::OwnedValue> = call(bus, n, "org.freedesktop.DBus.Properties", "Get", &(ACCESSIBLE, "Name")).await;
+async fn property(bus: &Connection, n: &Node, iface: &str, name: &str) -> String {
+    let v: zbus::Result<zbus::zvariant::OwnedValue> = call(bus, n, "org.freedesktop.DBus.Properties", "Get", &(iface, name)).await;
     v.ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default().trim().to_string()
+}
+
+async fn name_of(bus: &Connection, n: &Node) -> String {
+    property(bus, n, ACCESSIBLE, "Name").await
 }
 
 async fn state_of(bus: &Connection, n: &Node) -> u64 {
@@ -128,17 +133,26 @@ struct Units {
 impl Units {
     async fn of(bus: &Connection, window: &Node) -> Self {
         let told: Option<(i32, i32, i32, i32)> = call(bus, window, COMPONENT, "GetExtents", &0u32).await.ok();
-        Self::compare(told, crate::focus::front_geometry())
+        // Asked, not guessed: a window in the corner of the screen also says (0, 0).
+        let app: Option<Node> = call(bus, window, ACCESSIBLE, "GetApplication", &()).await.ok();
+        let gtk4 = match app {
+            Some(app) => {
+                property(bus, &app, APPLICATION, "ToolkitName").await.eq_ignore_ascii_case("gtk")
+                    && property(bus, &app, APPLICATION, "Version").await.starts_with('4')
+            }
+            None => false,
+        };
+        Self::compare(told, crate::focus::front_geometry(), gtk4)
     }
 
-    fn compare(told: Option<(i32, i32, i32, i32)>, real: Option<(i32, i32, i32)>) -> Self {
+    fn compare(told: Option<(i32, i32, i32, i32)>, real: Option<(i32, i32, i32)>, inside_window: bool) -> Self {
         let mut u = Units { scale: 1.0, dx: 0, dy: 0 };
-        let (Some((x, y, w, _)), Some((rx, ry, rw))) = (told, real) else { return u };
+        let (Some((_, _, w, _)), Some((rx, ry, rw))) = (told, real) else { return u };
         if w > 0 && rw > 0 {
             // Scales come in quarters; borders and shadows are a few pixels.
             u.scale = ((rw as f64 / w as f64) * 4.0).round().max(4.0) / 4.0;
         }
-        if (x, y) == (0, 0) {
+        if inside_window {
             (u.dx, u.dy) = (rx, ry);
         }
         u
@@ -246,11 +260,13 @@ mod tests {
     fn units() {
         let r = (10, 20, 30, 40);
         // Same units, with a frame a few pixels wider.
-        assert_eq!(Units::compare(Some((99, 80, 562, 300)), Some((100, 100, 560))).real(r), r);
+        assert_eq!(Units::compare(Some((99, 80, 562, 300)), Some((100, 100, 560)), false).real(r), r);
+        // The same window in the corner of the screen.
+        assert_eq!(Units::compare(Some((0, 0, 562, 300)), Some((1, 20, 560)), false).real(r), r);
         // GTK 3 at 200 %.
-        assert_eq!(Units::compare(Some((50, 50, 560, 300)), Some((100, 100, 1120))).real(r), (20, 40, 60, 80));
+        assert_eq!(Units::compare(Some((50, 50, 560, 300)), Some((100, 100, 1120)), false).real(r), (20, 40, 60, 80));
         // GTK 4: positions inside the window.
-        assert_eq!(Units::compare(Some((0, 0, 560, 300)), Some((100, 200, 560))).real(r), (110, 220, 30, 40));
-        assert_eq!(Units::compare(None, None).real(r), r);
+        assert_eq!(Units::compare(Some((0, 0, 560, 300)), Some((100, 200, 560)), true).real(r), (110, 220, 30, 40));
+        assert_eq!(Units::compare(None, None, true).real(r), r);
     }
 }
