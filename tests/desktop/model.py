@@ -22,7 +22,7 @@ def plan(text):
     if "by pixel" in task:
         return f'click {name[1]} {name[2]} "Name"\ntype "Ada"\nclick {button[1]} {button[2]} "Search"\n'
     if "essay" in task:
-        return f'type #{name[0]} "{"All work and no play. " * 20}"\n'
+        return f'type #{name[0]} "{"Año nuevo, ¿qué tal, Núñez? 100 €. " * 20}"\n'
     if "mislabel" in task:
         return f'click {send[1]} {send[2]} "Search"\n'
     return f'type #{name[0]} "Ada"\npress #{button[0]}\n'

@@ -48,7 +48,7 @@ impl DesktopExecutor {
         let (ready_tx, ready_rx) = mpsc::channel::<anyhow::Result<()>>();
         let li = last_input.clone();
         std::thread::Builder::new().name("astropilot-input".into()).spawn(move || {
-            let settings = Settings { release_keys_when_dropped: true, ..Default::default() };
+            let settings = Settings { release_keys_when_dropped: true, linux_delay: 4, ..Default::default() };
             let mut enigo = match Enigo::new(&settings) {
                 Ok(e) => {
                     let _ = ready_tx.send(Ok(()));

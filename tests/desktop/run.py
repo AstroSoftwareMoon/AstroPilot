@@ -221,7 +221,11 @@ try:
     check("drive: screenshot pixels map to the screen", code == 0 and s["searched"] == "Ada", f"{s}\n{out}")
 
     code, out = run("run", "--mode", "drive", "write an essay")
-    check("typing a long text is not taken for the user", code == 0 and len(state()["query"]) == 440, f"{len(state()['query'])}\n{out[-400:]}")
+    essay = "Año nuevo, ¿qué tal, Núñez? 100 €. " * 20
+    for _ in range(20):  # a busy app shows the last letters a moment later
+        if state()["query"] == essay:
+            break
+    check("types a long text, every letter, and is not taken for the user", code == 0 and state()["query"] == essay, f"{len(state()['query'])}\n{out[-400:]}")
 
     code, out = run("run", "--mode", "drive", "mislabel the button")
     check("a Send button called Search still asks (and no answer is no)", code == 130 and "sends a message" in out and not state()["sent"], out)
